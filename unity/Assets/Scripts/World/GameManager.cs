@@ -59,17 +59,24 @@ public class GameManager : MonoBehaviour
         IsGameOver = false;
 
         // Spawna os bots nos pontos definidos na cena.
+        // (Quando o GameManager é criado em runtime pelo RuntimeBootstrap,
+        // enemySpawnPoints/enemyPrefabs são nulos: sem esta guarda o Start()
+        // quebra com NullReferenceException em todo lançamento.)
         int spawned = 0;
-        foreach (Transform spawn in enemySpawnPoints)
+        if (enemySpawnPoints != null && enemyPrefabs != null && enemyPrefabs.Length > 0)
         {
-            if (spawned >= totalBots || enemyPrefabs.Length == 0)
+            foreach (Transform spawn in enemySpawnPoints)
             {
-                break;
-            }
+                if (spawn == null) continue;
+                if (spawned >= totalBots)
+                {
+                    break;
+                }
 
-            GameObject prefab = enemyPrefabs[spawned % enemyPrefabs.Length];
-            Instantiate(prefab, spawn.position, spawn.rotation);
-            spawned++;
+                GameObject prefab = enemyPrefabs[spawned % enemyPrefabs.Length];
+                Instantiate(prefab, spawn.position, spawn.rotation);
+                spawned++;
+            }
         }
 
         AliveCount = 1 + spawned; // jogador + bots

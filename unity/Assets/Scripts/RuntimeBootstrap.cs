@@ -68,7 +68,15 @@ public class RuntimeBootstrap : MonoBehaviour
         ForceLandscape();
 
         // --- Objetos que já existem na cena ---
+        // Camera.main depende da tag "MainCamera": o projeto já ficou
+        // sem TagManager.asset uma vez e a tag sumiu do build, o que
+        // fazia o Awake retornar aqui e o jogo ficar na tela azul.
+        // O fallback não depende de tag nenhuma.
         Camera mainCamera = Camera.main;
+        if (mainCamera == null)
+        {
+            mainCamera = FindObjectOfType<Camera>();
+        }
         if (mainCamera == null)
         {
             Debug.LogError("[RuntimeBootstrap] Main Camera não encontrada na cena.");
@@ -349,6 +357,10 @@ public class RuntimeBootstrap : MonoBehaviour
     /// jogador já existem neste ponto; nada de Canvas/TMP é criado aqui.</summary>
     private void BuildBRFlow()
     {
+        // Se o mundo falhou antes de a rede ser criada, o login ainda
+        // precisa funcionar: garante o ApiClient/OnlineGameClient aqui.
+        EnsureNetwork();
+
         if (FindObjectOfType<BRProfile>() == null)
         {
             new GameObject("BR_Profile").AddComponent<BRProfile>();
@@ -360,8 +372,39 @@ public class RuntimeBootstrap : MonoBehaviour
         // O MatchManager não tem mais UIManager/HUD de Canvas neste fluxo:
         // os callbacks dele são null-safe ("?.") e o fim de partida chega
         // pelo evento MatchManager.OnMatchEndedUI, lido pelo BRRuntimeHUD.
-        matchManager.uiManager = null;
-        matchManager.hud = null;
-        lootManager.hud = null;
+        // (matchManager/lootManager podem ser nulos se o Awake falhou
+        // antes de criá-los: o finally não pode lançar exceção.)
+        if (matchManager != null)
+        {
+            matchManager.uiManager = null;
+            matchManager.hud = null;
+        }
+        if (lootManager != null)
+        {
+            lootManager.hud = null;
+        }
+    }
+
+    /// <summary>Garante ApiClient + OnlineGameClient mesmo se o Awake
+    /// falhou antes de criar a rede (o login precisa deles para
+    /// funcionar). Sem efeito quando a rede já existe.</summary>
+    private void EnsureNetwork()
+    {
+        if (apiClient == null) apiClient = FindObjectOfType<ApiClient>();
+        if (apiClient == null)
+        {
+            GameObject network = GameObject.Find("Network");
+            if (network == null) network = new GameObject("Network");
+            apiClient = network.AddComponent<ApiClient>();
+            apiClient.serverUrl = ServerUrl;
+        }
+        if (onlineClient == null) onlineClient = FindObjectOfType<OnlineGameClient>();
+        if (onlineClient == null)
+        {
+            GameObject network = GameObject.Find("Network");
+            if (network == null) network = new GameObject("Network");
+            onlineClient = network.AddComponent<OnlineGameClient>();
+            onlineClient.serverUrl = ServerUrl;
+        }
     }
 }
