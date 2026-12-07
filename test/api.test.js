@@ -180,6 +180,13 @@ test('admin: equipe, permissões por cargo e banimento', async () => {
   assert.equal(supBan.status, 403);
   const supDiamonds = await api(srv.base, 'POST', `/api/admin/players/${alice.player.id}/diamonds`, { delta: 1 }, supToken);
   assert.equal(supDiamonds.status, 403);
+  // Remover conta de equipe: proprietário remove o suporte; remover o próprio dono é proibido.
+  const rmSup = await api(srv.base, 'DELETE', `/api/admin/staff/${supLogin.json.player.id}`, undefined, ownerToken);
+  assert.equal(rmSup.status, 200);
+  const staffList = await api(srv.base, 'GET', '/api/admin/staff', undefined, ownerToken);
+  const ownerEntry = staffList.json.staff.find((s) => s.role === 'proprietario');
+  const rmOwner = await api(srv.base, 'DELETE', `/api/admin/staff/${ownerEntry.id}`, undefined, ownerToken);
+  assert.equal(rmOwner.status, 403);
   // Jogador comum não entra no admin.
   const playerAdmin = await api(srv.base, 'GET', '/api/admin/players', undefined, alice.token);
   assert.equal(playerAdmin.status, 403);
@@ -232,11 +239,11 @@ test('admin: auditoria, backup (só proprietário) e lista de partidas', async (
   const audit = await api(srv.base, 'GET', '/api/admin/audit?limit=100', undefined, ownerToken);
   assert.equal(audit.status, 200);
   const actions = audit.json.audit.map((a) => a.action);
-  for (const expected of ['shop_buy', 'diamonds_grant', 'ban', 'unban', 'rank_set', 'verified_grant', 'grant_item', 'announcement_create', 'maintenance_on']) {
+  for (const expected of ['shop_buy', 'diamonds_grant', 'ban', 'unban', 'rank_set', 'verified_grant', 'grant_item', 'announcement_create', 'maintenance_on', 'staff_remove']) {
     assert.ok(actions.includes(expected), `auditoria sem a ação ${expected}`);
   }
   const staff = await api(srv.base, 'GET', '/api/admin/staff', undefined, ownerToken);
-  assert.ok(staff.json.staff.length >= 4);
+  assert.ok(staff.json.staff.length >= 3);
   const matches = await api(srv.base, 'GET', '/api/admin/matches', undefined, modToken);
   assert.equal(matches.status, 200);
   assert.ok(matches.json.matches.some((m) => String(m.id) === String(matchId)));

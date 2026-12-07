@@ -195,7 +195,8 @@ $('sendNoticeBtn').onclick = async () => {
 async function loadStaff() {
   try {
     const d = await api('/api/admin/staff');
-    $('staffList').innerHTML = d.staff.map((s) => `<div class="player-row"><b>${esc(s.username)}</b><span>${esc(s.role)} · ID ${s.id}</span></div>`).join('');
+    $('staffList').innerHTML = d.staff.map((s) => `<div class="player-row"><b>${esc(s.username)}</b><span>${esc(s.role)} · ID ${s.id}</span><button data-remove-staff="${s.id}" data-username="${esc(s.username)}">Remover</button></div>`).join('');
+    $('staffList').querySelectorAll('[data-remove-staff]').forEach((btn) => { btn.onclick = async () => { if (!confirm('Remover a conta de equipe ' + btn.dataset.username + '?')) return; try { await api('/api/admin/staff/' + btn.dataset.removeStaff, { method: 'DELETE' }); showMsg('Conta de equipe removida.', true); loadStaff(); } catch (e) { showMsg(e.message); } }; });
   } catch (e) { $('staffList').innerHTML = '<p>' + esc(e.message) + '</p>'; }
 }
 $('addStaffBtn').onclick = async () => {

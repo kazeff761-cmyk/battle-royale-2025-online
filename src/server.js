@@ -509,6 +509,16 @@ admin.get('/staff', requirePerm('staff'), (req, res) => {
   res.json({ staff: rows.map(publicPlayer) });
 });
 
+admin.delete('/staff/:id', requirePerm('staff'), (req, res) => {
+  const target = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!target) return res.status(404).json({ error: 'not_found', message: 'Usuário não encontrado.' });
+  if (target.role === 'proprietario') return res.status(403).json({ error: 'forbidden', message: 'O proprietário não pode ser removido.' });
+  if (target.id === req.user.id) return res.status(403).json({ error: 'forbidden', message: 'Você não pode remover a sua própria conta.' });
+  db.prepare('DELETE FROM users WHERE id=?').run(target.id);
+  auditLog(db, req.user.id, req.user.role, 'staff_remove', String(target.id), `Conta de equipe ${target.username} (${target.role}) removida.`);
+  res.json({ ok: true, username: target.username });
+});
+
 admin.post('/items', requirePerm('items'), (req, res) => {
   const { id, name, type, price, rarity } = req.body || {};
   if (!id || !name || !['skin', 'personagem', 'arma'].includes(type) || !Number.isFinite(parseInt(price, 10))) {
