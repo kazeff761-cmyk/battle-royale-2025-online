@@ -34,6 +34,15 @@ public class BRRuntimeHUD : MonoBehaviour
     private GUIStyle title, panel, text, button;
     private Vector2 shopScroll;
 
+    /// <summary>Erro ao iniciar a partida: o HUD mostra no centro com botão de voltar.</summary>
+    public string bootError;
+
+    /// <summary>Mostra um erro no centro da tela (nunca deixa só a tela azul).</summary>
+    public void ShowError(string message)
+    {
+        bootError = message;
+    }
+
     private void Start()
     {
         hp = FindObjectOfType<PlayerHealth>();
@@ -81,6 +90,7 @@ public class BRRuntimeHUD : MonoBehaviour
     public void ClearEndResult()
     {
         endResult = null;
+        bootError = null;
         showProfile = false;
         showShop = false;
     }
@@ -137,6 +147,24 @@ public class BRRuntimeHUD : MonoBehaviour
             return;
         }
 
+        // --- Erro ao iniciar / sem conexão / falha na partida: mostra no
+        // centro com botão de voltar — nunca deixa só a tela azul.
+        if (!string.IsNullOrEmpty(bootError))
+        {
+            DrawCenterMessage("OPS!", bootError);
+            return;
+        }
+        if (match == null)
+        {
+            DrawCenterMessage("SEM CONEXÃO", "Sem conexão com o servidor. Tente de novo.");
+            return;
+        }
+        if (!string.IsNullOrEmpty(match.LastError))
+        {
+            DrawCenterMessage("OPS!", match.LastError);
+            return;
+        }
+
         // --- HUD principal ---
         int alive = match != null ? match.AliveCount : (gm != null ? gm.AliveCount : 1);
         int kills = match != null ? match.KillCount : (gm != null ? gm.KillCount : 0);
@@ -159,7 +187,7 @@ public class BRRuntimeHUD : MonoBehaviour
         // --- Fase da partida (avião / conexão) ---
         if (match != null && match.Phase == MatchPhase.Connecting)
         {
-            GUI.Label(new Rect(Screen.width / 2 - 150, 20, 300, 26), "Criando partida...", text);
+            DrawCenterMessage("CONECTANDO...", "Criando partida... O servidor pode demorar alguns segundos na primeira vez.");
         }
         if (match != null && match.Phase == MatchPhase.Plane)
         {
@@ -200,6 +228,23 @@ public class BRRuntimeHUD : MonoBehaviour
             {
                 if (GUI.Button(new Rect(Screen.width - 370, Screen.height - 55, 105, 42), "PEGAR")) lootManager.TryPickupNearest();
             }
+        }
+    }
+
+    /// <summary>Painel central com mensagem e botão de voltar ao lobby.</summary>
+    private void DrawCenterMessage(string headerText, string bodyText)
+    {
+        float pw = 380, ph = 170;
+        float px = Screen.width / 2 - pw / 2, py = Screen.height / 2 - ph / 2;
+        GUI.color = new Color(0.02f, 0.03f, 0.06f, 0.95f);
+        GUI.Box(new Rect(px, py, pw, ph), GUIContent.none);
+        GUI.color = Color.white;
+        GUI.Label(new Rect(px + 20, py + 16, pw - 40, 32), headerText, title);
+        GUI.Label(new Rect(px + 20, py + 54, pw - 40, 48), bodyText, text);
+        if (GUI.Button(new Rect(px + pw / 2 - 90, py + 108, 180, 42), "VOLTAR AO LOBBY", button))
+        {
+            var bootstrap = FindObjectOfType<BRGameBootstrap>();
+            if (bootstrap != null) bootstrap.ReturnToLobby();
         }
     }
 

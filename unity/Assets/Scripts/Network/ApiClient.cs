@@ -158,6 +158,8 @@ public class PassReward
     public int amount;
     public string itemId;
     public string name;
+    public string seasonId; // só nas recompensas do Hall das Temporadas
+    public int globalLevel; // nível global (1..90) da recompensa no Hall
 }
 
 [Serializable]
@@ -168,6 +170,28 @@ public class BattlePassInfo
     public PassReward[] rewards;
     public int[] claimed;
     public int ClaimedCount => claimed != null ? claimed.Length : 0;
+    public SeasonPassDto[] seasons; // Hall das Temporadas (2017–2025)
+}
+
+/// <summary>Uma temporada do Hall das Temporadas (2017–2025).</summary>
+[Serializable]
+public class SeasonPassDto
+{
+    public string id;
+    public int year;
+    public string name;
+    public string theme;
+    public int level; // progresso do jogador na temporada (0..10)
+    public PassReward[] rewards;
+    public int[] claimed;
+    public int ClaimedCount => claimed != null ? claimed.Length : 0;
+
+    public bool IsClaimed(int rewardLevel)
+    {
+        if (claimed == null) return false;
+        foreach (int c in claimed) if (c == rewardLevel) return true;
+        return false;
+    }
 }
 
 [Serializable]
@@ -405,8 +429,19 @@ public class ApiClient : MonoBehaviour
     /// <summary>POST /api/pass/claim {level} — resgata a recompensa do nível.</summary>
     public void ClaimPassReward(int level, Action<PlayerProfile, string> callback)
     {
-        StartCoroutine(PostJson<ClaimPassResponse>("/api/pass/claim",
-            JsonUtility.ToJson(new ClaimPassRequest { level = level }),
+        ClaimPass(JsonUtility.ToJson(new ClaimPassRequest { level = level }), callback);
+    }
+
+    /// <summary>POST /api/pass/claim {seasonId, level} — resgata a recompensa
+    /// de um nível de uma temporada do Hall das Temporadas.</summary>
+    public void ClaimSeasonPassReward(string seasonId, int level, Action<PlayerProfile, string> callback)
+    {
+        ClaimPass(JsonUtility.ToJson(new ClaimSeasonPassRequest { seasonId = seasonId, level = level }), callback);
+    }
+
+    private void ClaimPass(string json, Action<PlayerProfile, string> callback)
+    {
+        StartCoroutine(PostJson<ClaimPassResponse>("/api/pass/claim", json,
             (response, error) =>
             {
                 if (error != null) { callback?.Invoke(null, error); return; }
@@ -622,6 +657,13 @@ public class ApiClient : MonoBehaviour
     [Serializable]
     private class ClaimPassRequest
     {
+        public int level;
+    }
+
+    [Serializable]
+    private class ClaimSeasonPassRequest
+    {
+        public string seasonId;
         public int level;
     }
 

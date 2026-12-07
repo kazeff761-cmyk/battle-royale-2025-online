@@ -92,13 +92,45 @@ public class BRGameBootstrap : MonoBehaviour
         {
             loginScreen.enabled = false;
         }
-        if (lobby != null)
+        try
         {
-            lobby.HideForMatch();
+            if (lobby != null)
+            {
+                lobby.HideForMatch();
+            }
+            ShowPlayer();
+            SnapCameraToPlayer();
+            EnsureHUD();
+            Match.StartOnlineMatch(mode);
         }
-        ShowPlayer();
-        EnsureHUD();
-        Match.StartOnlineMatch(mode);
+        catch (System.Exception e)
+        {
+            Debug.LogError("[BRGameBootstrap] Falha ao iniciar a partida: " + e);
+            EnsureHUD();
+            if (hud != null) hud.ShowError("Não foi possível iniciar a partida. Tente de novo.");
+        }
+    }
+
+    /// <summary>Coloca a câmera atrás do jogador na hora: sem isso a câmera
+    /// pode ficar parada no lugar do lobby e a partida começa só no azul.</summary>
+    private void SnapCameraToPlayer()
+    {
+        GameObject player = LocalPlayerGO();
+        if (player == null) return;
+        Camera cam = Camera.main;
+        if (cam == null) cam = FindObjectOfType<Camera>();
+        if (cam == null) return;
+        CameraController controller = cam.GetComponent<CameraController>();
+        if (controller == null) controller = FindObjectOfType<CameraController>();
+        if (controller != null)
+        {
+            controller.target = player.transform;
+            controller.enabled = true;
+        }
+        Vector3 behind = player.transform.position + Vector3.up * 2f
+            - player.transform.forward * 5f;
+        cam.transform.position = behind;
+        cam.transform.LookAt(player.transform.position + Vector3.up * 1.5f);
     }
 
     /// <summary>Volta ao lobby depois de uma partida (morte ou fim).

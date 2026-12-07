@@ -1,0 +1,19 @@
+{
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  },
+  "description": "Backend real do FF 25 — Express + WebSocket (ws) + SQLite persistente",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "src/server.js",
+  "name": "battle-royale-2025-backend",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "type": "commonjs",
+  "version": "1.0.0"
+}

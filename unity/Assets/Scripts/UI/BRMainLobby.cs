@@ -3,19 +3,22 @@ using UnityEngine;
 // ============================================================================
 // FF 25 — BRMainLobby (lobby 3D estilo battle royale, OnGUI)
 // Palco 3D com avatar (primitivas, conteúdo original) + abas
-// INÍCIO / PERSONAGEM / COFRE / LOJA / EVENTOS / AJUSTES.
+// INÍCIO / PERSONAGEM / COFRE / LOJA / PASSES / EVENTOS / AJUSTES.
 // Adaptado do protótipo offline: TODOS os dados vêm do servidor —
 // diamantes, nome, rank, nível e selo verificado do perfil real; a loja,
 // o personagem e o cofre listam os 12 itens reais do servidor
 // (SkinCatalog / GET /api/shop) com comprar e equipar pelos endpoints
-// reais (POST /api/shop/buy, POST /api/player/equip). A skin equipada
-// muda a cor do avatar do palco e do jogador na partida. NÃO há moedas
-// nem diamantes falsos: sem conexão, a loja mostra o catálogo com preços
-// e avisa que é preciso estar online para comprar.
+// reais (POST /api/shop/buy, POST /api/player/equip). A aba PASSES
+// mostra o Hall das Temporadas (2017–2025, nomes e temas originais) com
+// os 10 níveis de cada temporada e o resgate no servidor
+// (GET /api/pass, POST /api/pass/claim). A skin equipada muda a cor do
+// avatar do palco e do jogador na partida. NÃO há moedas nem diamantes
+// falsos: sem conexão, a loja mostra o catálogo com preços e avisa que
+// é preciso estar online para comprar.
 // ============================================================================
 public class BRMainLobby : MonoBehaviour
 {
-    private enum Page { Home, Character, Vault, Store, Events, Settings }
+    private enum Page { Home, Character, Vault, Store, Passes, Events, Settings }
 
     private Page page = Page.Home;
     private GameObject stageRoot, avatarRoot;
@@ -28,7 +31,7 @@ public class BRMainLobby : MonoBehaviour
     private float oldFov;
     private bool oldCameraSaved;
 
-    private GUIStyle title, subtitle, button, tiny, header, card;
+    private GUIStyle title, subtitle, button, tiny, header, card, wrap;
     private float uiScale = 1f;
     private int selectedMode; // 0 solo, 1 duo, 2 squad
 
@@ -46,6 +49,13 @@ public class BRMainLobby : MonoBehaviour
     private string shopStatus = "";
     private Vector2 itemScroll;
     private Texture2D backgroundTexture;
+
+    // Hall das Temporadas (GET /api/pass).
+    private BattlePassInfo passInfo;
+    private bool passLoaded;
+    private string passError;
+    private int selectedSeason = -1;
+    private Vector2 passScroll;
 
     private void Start()
     {
@@ -121,6 +131,20 @@ public class BRMainLobby : MonoBehaviour
             if (status.AnnouncementTexts != null && status.AnnouncementTexts.Length > 0)
             {
                 announcements = string.Join("\n", status.AnnouncementTexts);
+            }
+        });
+        api.GetPass((info, error) =>
+        {
+            passLoaded = true;
+            if (error != null)
+            {
+                passError = error;
+                passInfo = null;
+            }
+            else
+            {
+                passError = null;
+                passInfo = info;
             }
         });
     }
@@ -300,6 +324,8 @@ public class BRMainLobby : MonoBehaviour
         title.normal.textColor = Color.white;
         subtitle = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(13 * uiScale), alignment = TextAnchor.MiddleLeft };
         subtitle.normal.textColor = new Color(0.72f, 0.85f, 0.91f);
+        wrap = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(13 * uiScale), wordWrap = true };
+        wrap.normal.textColor = new Color(0.72f, 0.85f, 0.91f);
         button = new GUIStyle(GUI.skin.button) { fontSize = Mathf.RoundToInt(15 * uiScale), fontStyle = FontStyle.Bold };
         tiny = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(11 * uiScale), alignment = TextAnchor.MiddleCenter };
         tiny.normal.textColor = Color.white;
@@ -334,14 +360,16 @@ public class BRMainLobby : MonoBehaviour
             p != null ? p.DisplayName + "  •  Nv. " + p.Level : "Carregando perfil...", subtitle);
 
         float navY = h * 0.16f;
-        string[] nav = { "INÍCIO", "PERSONAGEM", "COFRE", "LOJA", "EVENTOS", "AJUSTES" };
+        string[] nav = { "INÍCIO", "PERSONAGEM", "COFRE", "LOJA", "PASSES", "EVENTOS", "AJUSTES" };
         for (int i = 0; i < nav.Length; i++)
         {
-            float bw = Mathf.Min(130, w * 0.16f);
+            float bw = Mathf.Min(130, (w - 28 - (nav.Length - 1) * 5) / nav.Length);
             if (GUI.Button(new Rect(14 + i * (bw + 5), navY, bw, 34), nav[i], button))
             {
                 page = (Page)i;
                 itemScroll = Vector2.zero;
+                selectedSeason = -1;
+                passScroll = Vector2.zero;
             }
         }
 
@@ -366,6 +394,9 @@ public class BRMainLobby : MonoBehaviour
             case Page.Store:
                 GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "LOJA", header);
                 DrawItemList(panel, ItemFilter.All);
+                break;
+            case Page.Passes:
+                DrawPasses(panel);
                 break;
             case Page.Events:
                 DrawEvents(panel);
@@ -559,6 +590,143 @@ public class BRMainLobby : MonoBehaviour
                 });
                 BRProfile.Instance.RefreshInventory(api, null);
             }
+        });
+    }
+
+    /// <summary>Hall das Temporadas: lista as 9 temporadas (2017–2025) ou,
+    /// com uma selecionada, os 10 níveis dela com o botão de resgate.
+    /// Tudo vem do servidor (GET /api/pass); o resgate valida no servidor
+    /// (POST /api/pass/claim). Temas e nomes das temporadas são originais
+    /// do FF 25 — nada aqui copia passes do Free Fire.</summary>
+    private void DrawPasses(Rect panel)
+    {
+        if (!passLoaded)
+        {
+            GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "HALL DAS TEMPORADAS", header);
+            GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 32, 60), "Carregando passes do servidor...", subtitle);
+            return;
+        }
+        if (passInfo == null || passInfo.seasons == null || passInfo.seasons.Length == 0)
+        {
+            GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "HALL DAS TEMPORADAS", header);
+            GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 32, 60),
+                "Não foi possível carregar os passes." + (string.IsNullOrEmpty(passError) ? "" : "\n" + passError), subtitle);
+            return;
+        }
+        if (selectedSeason < 0)
+        {
+            GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "HALL DAS TEMPORADAS", header);
+            DrawSeasonList(panel);
+        }
+        else
+        {
+            DrawSeasonDetail(panel);
+        }
+    }
+
+    private void DrawSeasonList(Rect panel)
+    {
+        SeasonPassDto[] seasons = passInfo.seasons;
+        Rect viewRect = new Rect(panel.x + 14, panel.y + 55, panel.width - 28, panel.height - 95);
+        Rect contentRect = new Rect(0, 0, viewRect.width - 8, seasons.Length * 86);
+        passScroll = GUI.BeginScrollView(viewRect, passScroll, contentRect);
+        for (int i = 0; i < seasons.Length; i++)
+        {
+            SeasonPassDto s = seasons[i];
+            float yy = i * 86;
+            GUI.Label(new Rect(2, yy, viewRect.width - 118, 24), s.year + " — " + s.name, header);
+            GUI.Label(new Rect(2, yy + 24, viewRect.width - 118, 30), s.theme, wrap);
+            // Barra de progresso da temporada (0..10).
+            GUI.color = new Color(0.02f, 0.06f, 0.09f, 0.9f);
+            GUI.DrawTexture(new Rect(2, yy + 58, viewRect.width - 118, 8), Texture2D.whiteTexture);
+            GUI.color = new Color(0.05f, 0.72f, 0.88f);
+            GUI.DrawTexture(new Rect(2, yy + 58, (viewRect.width - 118) * Mathf.Clamp01(s.level / 10f), 8), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+            GUI.Label(new Rect(2, yy + 68, viewRect.width - 118, 18), "Nível " + s.level + "/10  •  " + s.ClaimedCount + " resgatados", subtitle);
+            int index = i;
+            if (GUI.Button(new Rect(viewRect.width - 112, yy + 22, 104, 36), "ABRIR", button))
+            {
+                selectedSeason = index;
+                passScroll = Vector2.zero;
+            }
+        }
+        GUI.EndScrollView();
+    }
+
+    private void DrawSeasonDetail(Rect panel)
+    {
+        SeasonPassDto s = passInfo.seasons[selectedSeason];
+        BRProfile p = BRProfile.Instance;
+        int playerLevel = p != null ? p.Level : 1;
+        if (GUI.Button(new Rect(panel.x + 16, panel.y + 14, 92, 30), "◀ VOLTAR", button))
+        {
+            selectedSeason = -1;
+            passScroll = Vector2.zero;
+        }
+        GUI.Label(new Rect(panel.x + 116, panel.y + 14, panel.width - 132, 30), s.year + " — " + s.name, header);
+        GUI.Label(new Rect(panel.x + 16, panel.y + 48, panel.width - 32, 22),
+            "Seu progresso: nível " + s.level + "/10  •  Nível global: " + playerLevel, subtitle);
+        if (s.rewards == null || s.rewards.Length == 0)
+        {
+            GUI.Label(new Rect(panel.x + 16, panel.y + 78, panel.width - 32, 40), "Sem recompensas nesta temporada.", subtitle);
+            return;
+        }
+        Rect viewRect = new Rect(panel.x + 14, panel.y + 76, panel.width - 28, panel.height - 116);
+        Rect contentRect = new Rect(0, 0, viewRect.width - 8, s.rewards.Length * 43);
+        passScroll = GUI.BeginScrollView(viewRect, passScroll, contentRect);
+        for (int i = 0; i < s.rewards.Length; i++)
+        {
+            PassReward r = s.rewards[i];
+            float yy = i * 43;
+            bool claimed = s.IsClaimed(r.level);
+            bool unlocked = playerLevel >= r.globalLevel;
+            GUI.Label(new Rect(2, yy + 6, viewRect.width - 118, 30), "Nv. " + r.level + " — " + SeasonRewardLabel(r), subtitle);
+            string action = claimed ? "RESGATADO ✔" : unlocked ? "RESGATAR" : "Nível " + r.globalLevel;
+            GUI.enabled = !claimed && unlocked;
+            if (GUI.Button(new Rect(viewRect.width - 112, yy, 104, 36), action, button))
+            {
+                ClaimSeasonReward(s, r);
+            }
+            GUI.enabled = true;
+        }
+        GUI.EndScrollView();
+    }
+
+    private string SeasonRewardLabel(PassReward r)
+    {
+        if (r == null) return "-";
+        if (r.type == "diamonds") return "◆ " + r.amount + " diamantes";
+        SkinDef def = SkinCatalog.Find(r.itemId);
+        if (def != null) return def.name;
+        return !string.IsNullOrEmpty(r.name) ? r.name : r.itemId;
+    }
+
+    private void ClaimSeasonReward(SeasonPassDto season, PassReward reward)
+    {
+        if (api == null)
+        {
+            shopStatus = "Sem conexão com o servidor.";
+            return;
+        }
+        shopStatus = "Resgatando " + SeasonRewardLabel(reward) + "...";
+        api.ClaimSeasonPassReward(season.id, reward.level, (profile, error) =>
+        {
+            if (error != null)
+            {
+                shopStatus = "Falha no resgate: " + error;
+                return;
+            }
+            shopStatus = "Resgatado: " + SeasonRewardLabel(reward) + " ✅";
+            if (profile != null && BRProfile.Instance != null) BRProfile.Instance.ApplyProfile(profile);
+            if (BRProfile.Instance != null)
+            {
+                BRProfile.Instance.RefreshInventory(api, null);
+            }
+            // Atualiza a lista de resgatados sem sair da aba.
+            api.GetPass((info, passError) =>
+            {
+                if (passError == null && info != null) passInfo = info;
+            });
         });
     }
 

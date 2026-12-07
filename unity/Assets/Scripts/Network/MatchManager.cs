@@ -44,6 +44,13 @@ public class MatchManager : MonoBehaviour
 
     [Header("Jogador local")]
     public GameObject localPlayer;
+
+    /// <summary>Último erro da partida, para o HUD mostrar (nunca fica só a tela azul).</summary>
+    public string LastError { get; private set; }
+
+    /// <summary>Tempo máximo esperando o servidor antes de desistir (s).</summary>
+    public float connectTimeoutSeconds = 25f;
+    private float connectingSince;
     public ThirdPersonController localController;
     public PlayerHealth localHealth;
     public WeaponController localWeapon;
@@ -152,6 +159,15 @@ public class MatchManager : MonoBehaviour
 
     private void Update()
     {
+        // --- Tempo esgotado conectando: não deixa o jogador preso na tela
+        // azul sem explicação; o HUD mostra o erro e o botão de voltar.
+        if (Phase == MatchPhase.Connecting && Time.time - connectingSince > connectTimeoutSeconds)
+        {
+            Phase = MatchPhase.Idle;
+            LastError = "Não foi possível conectar ao servidor. Tente de novo.";
+            onlineClient?.Disconnect();
+        }
+
         // --- Plane flight ---
         if (planeActive && planeObject != null)
         {
@@ -224,6 +240,8 @@ public class MatchManager : MonoBehaviour
         }
 
         Phase = MatchPhase.Connecting;
+        LastError = null;
+        connectingSince = Time.time;
         uiManager?.ShowStatus("Criando partida...");
 
         apiClient.CreateMatch(mode, (matchId, error) =>
@@ -231,6 +249,7 @@ public class MatchManager : MonoBehaviour
             if (error != null)
             {
                 Phase = MatchPhase.Idle;
+                LastError = "Falha ao criar partida: " + error;
                 uiManager?.ShowStatus("Falha ao criar partida: " + error);
                 return;
             }
@@ -279,6 +298,7 @@ public class MatchManager : MonoBehaviour
     private void HandleJoined(MatchJoinedDto dto)
     {
         if (dto == null) return;
+        LastError = null;
         CurrentMatchId = dto.MatchIdString;
         uiManager?.ShowStatus("Entrou na partida! Aguardando o avião...");
     }
