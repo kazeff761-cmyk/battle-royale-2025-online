@@ -112,29 +112,29 @@ public class BRLoginScreen : MonoBehaviour
         GUI.DrawTexture(new Rect(w * 0.12f, h * 0.18f, 5, h * 0.52f), Texture2D.whiteTexture);
         GUI.color = Color.white;
 
-        GUI.Label(new Rect(w * 0.12f, h * 0.12f, w * 0.76f, 55), "FF 25", title);
-        GUI.Label(new Rect(w * 0.12f, h * 0.12f + 48, w * 0.76f, 24), "BATTLE ROYALE ONLINE", subtitle);
+        GUI.Label(new Rect(w * 0.12f, h * 0.12f, w * 0.76f, 60), "FF 25", title);
+        GUI.Label(new Rect(w * 0.12f, h * 0.12f + 56, w * 0.76f, 24), "BATTLE ROYALE ONLINE", subtitle);
 
-        float pw = Mathf.Min(430, w * 0.86f), ph = 350;
+        float pw = Mathf.Min(430, w * 0.86f), ph = 362;
         Rect panel = new Rect((w - pw) / 2, (h - ph) / 2 + 35, pw, ph);
         GUI.color = new Color(0.012f, 0.035f, 0.055f, 0.96f);
         GUI.Box(panel, GUIContent.none);
         GUI.color = Color.white;
 
-        GUI.Label(new Rect(panel.x + 18, panel.y + 15, panel.width - 36, 35),
+        GUI.Label(new Rect(panel.x + 18, panel.y + 15, panel.width - 36, 46),
             registerMode ? "CRIAR CONTA" : "BEM-VINDO DE VOLTA", title);
-        GUI.Label(new Rect(panel.x + 20, panel.y + 57, panel.width - 40, 25), "Usuário", subtitle);
+        GUI.Label(new Rect(panel.x + 20, panel.y + 66, panel.width - 40, 25), "Usuário", subtitle);
         GUI.enabled = !busy;
-        username = GUI.TextField(new Rect(panel.x + 20, panel.y + 84, panel.width - 40, 42), username, field);
-        GUI.Label(new Rect(panel.x + 20, panel.y + 132, panel.width - 40, 25), "Senha", subtitle);
-        password = GUI.PasswordField(new Rect(panel.x + 20, panel.y + 159, panel.width - 40, 42), password, '●', field);
-        GUI.Label(new Rect(panel.x + 20, panel.y + 204, panel.width - 40, 38), message, subtitle);
-        if (GUI.Button(new Rect(panel.x + 20, panel.y + 248, panel.width - 40, 45),
+        username = GUI.TextField(new Rect(panel.x + 20, panel.y + 92, panel.width - 40, 42), username, field);
+        GUI.Label(new Rect(panel.x + 20, panel.y + 140, panel.width - 40, 25), "Senha", subtitle);
+        password = GUI.PasswordField(new Rect(panel.x + 20, panel.y + 167, panel.width - 40, 42), password, '●', field);
+        GUI.Label(new Rect(panel.x + 20, panel.y + 212, panel.width - 40, 38), message, subtitle);
+        if (GUI.Button(new Rect(panel.x + 20, panel.y + 254, panel.width - 40, 45),
             registerMode ? "CADASTRAR E ENTRAR" : "ENTRAR", button))
         {
             Authenticate();
         }
-        if (GUI.Button(new Rect(panel.x + 20, panel.y + 298, panel.width - 40, 34),
+        if (GUI.Button(new Rect(panel.x + 20, panel.y + 304, panel.width - 40, 34),
             registerMode ? "JÁ TENHO CONTA" : "CRIAR CONTA", button))
         {
             registerMode = !registerMode;

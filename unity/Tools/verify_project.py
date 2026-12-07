@@ -41,7 +41,9 @@ lobby=(ROOT/'Assets/Scripts/UI/BRMainLobby.cs').read_text()
 check('Login loads background from Resources', 'Resources.Load<Texture2D>("FF25_LobbyBackground")' in login)
 check('Login draws loaded background', 'GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false)' in login)
 check('Lobby loads background from Resources', 'Resources.Load<Texture2D>("FF25_LobbyBackground")' in lobby)
-check('Lobby draws loaded background', 'GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false)' in lobby)
+# O lobby usa o fundo como painel 3D atrás do palco (o desenho por cima na
+# tela escondia o palco). Aceita o painel 3D como "fundo desenhado".
+check('Lobby draws loaded background', 'GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false)' in lobby or ('Lobby_Backdrop' in lobby and 'backdropMat.mainTexture = backgroundTexture' in lobby))
 
 # Core gameplay and flow components exist
 required=['BRGameBootstrap','BRLoginScreen','BRMainLobby','BRRuntimeHUD','ApiClient','OnlineGameClient','MatchManager','GameManager','ThirdPersonController','CameraController','PlayerHealth','WeaponController','EnemyAI','ZoneController','LootManager','VehicleController','ParachuteController','MobileControls']

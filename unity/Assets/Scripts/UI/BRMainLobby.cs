@@ -166,30 +166,73 @@ public class BRMainLobby : MonoBehaviour
         oldBgColor = cam.backgroundColor;
         oldFov = cam.fieldOfView;
         oldCameraSaved = true;
-        cam.transform.position = new Vector3(0, 3.1f, -8.8f);
+        cam.transform.position = new Vector3(0, 3.4f, -10.5f);
         cam.transform.rotation = Quaternion.Euler(9, 0, 0);
         cam.clearFlags = CameraClearFlags.SolidColor;
         cam.backgroundColor = new Color(0.035f, 0.075f, 0.12f);
-        cam.fieldOfView = 48;
+        cam.fieldOfView = 52;
 
         // A câmera de terceira pessoa não pode seguir o jogador no lobby.
         if (cameraController == null) cameraController = FindObjectOfType<CameraController>();
         if (cameraController != null) cameraController.enabled = false;
 
+        // A imagem da ilha vira o fundo DENTRO da cena 3D, atrás do palco:
+        // antes ela era desenhada por cima de tudo na tela e escondia o
+        // palco, o avatar e os objetos — por isso o lobby parecia vazio.
+        if (backgroundTexture != null)
+        {
+            var backdrop = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            backdrop.name = "Lobby_Backdrop";
+            backdrop.transform.SetParent(stageRoot.transform, false);
+            backdrop.transform.localPosition = new Vector3(0, 4.5f, 7.5f);
+            backdrop.transform.localRotation = Quaternion.Euler(0, 180, 0);
+            backdrop.transform.localScale = new Vector3(38, 21, 1);
+            var backdropMat = new Material(Shader.Find("Unlit/Texture"));
+            backdropMat.mainTexture = backgroundTexture;
+            backdrop.GetComponent<Renderer>().material = backdropMat;
+            Destroy(backdrop.GetComponent<Collider>());
+        }
+
+        // Chão do palco.
+        Shape(PrimitiveType.Cube, "Lobby_Floor", stageRoot.transform, new Vector3(0, -0.5f, 0), new Vector3(34, 0.3f, 18), new Color(0.03f, 0.07f, 0.1f));
         Shape(PrimitiveType.Cylinder, "Lobby_Podium", stageRoot.transform, new Vector3(0, -0.18f, 0), new Vector3(4.8f, 0.35f, 4.8f), new Color(0.055f, 0.12f, 0.17f));
-        Shape(PrimitiveType.Cylinder, "Podium_Ring", stageRoot.transform, new Vector3(0, -0.02f, 0), new Vector3(4.2f, 0.08f, 4.2f), new Color(0.05f, 0.72f, 0.88f));
-        Shape(PrimitiveType.Cube, "BackWall", stageRoot.transform, new Vector3(0, 3.4f, 4.8f), new Vector3(15, 7, 0.4f), new Color(0.035f, 0.09f, 0.14f));
-        Shape(PrimitiveType.Cube, "LeftPanel", stageRoot.transform, new Vector3(-5, 2.4f, 2.4f), new Vector3(2.2f, 4.8f, 0.25f), new Color(0.08f, 0.22f, 0.28f));
-        Shape(PrimitiveType.Cube, "RightPanel", stageRoot.transform, new Vector3(5, 2.4f, 2.4f), new Vector3(2.2f, 4.8f, 0.25f), new Color(0.08f, 0.22f, 0.28f));
+        Shape(PrimitiveType.Cylinder, "Podium_Ring", stageRoot.transform, new Vector3(0, -0.02f, 0), new Vector3(4.2f, 0.08f, 4.2f), new Color(0.95f, 0.75f, 0.25f));
+        // Pódios laterais com os companheiros de esquadrão.
+        Shape(PrimitiveType.Cylinder, "Podium_Left", stageRoot.transform, new Vector3(-4.2f, -0.24f, 0.6f), new Vector3(2.4f, 0.24f, 2.4f), new Color(0.05f, 0.1f, 0.15f));
+        Shape(PrimitiveType.Cylinder, "Podium_Right", stageRoot.transform, new Vector3(4.2f, -0.24f, 0.6f), new Vector3(2.4f, 0.24f, 2.4f), new Color(0.05f, 0.1f, 0.15f));
+        // Caixas de loot e barris espalhados pelo palco.
+        Shape(PrimitiveType.Cube, "Crate_Left", stageRoot.transform, new Vector3(-6.2f, 0.15f, 2.6f), new Vector3(1.2f, 1.2f, 1.2f), new Color(0.45f, 0.32f, 0.12f));
+        Shape(PrimitiveType.Cube, "Crate_LeftTop", stageRoot.transform, new Vector3(-6.2f, 0.95f, 2.6f), new Vector3(0.8f, 0.5f, 0.8f), new Color(0.55f, 0.4f, 0.16f));
+        Shape(PrimitiveType.Cube, "Crate_Right", stageRoot.transform, new Vector3(6.4f, 0.15f, 2.2f), new Vector3(1.2f, 1.2f, 1.2f), new Color(0.45f, 0.32f, 0.12f));
+        Shape(PrimitiveType.Cylinder, "Barrel_Left", stageRoot.transform, new Vector3(-7.2f, 0.1f, -0.8f), new Vector3(0.9f, 1.1f, 0.9f), new Color(0.16f, 0.28f, 0.2f));
+        Shape(PrimitiveType.Cylinder, "Barrel_Right", stageRoot.transform, new Vector3(7.4f, 0.1f, -0.4f), new Vector3(0.9f, 1.1f, 0.9f), new Color(0.28f, 0.16f, 0.14f));
+        // Suporte de armas: duas armas cruzadas encostadas num suporte.
+        Shape(PrimitiveType.Cube, "Rack_Post", stageRoot.transform, new Vector3(5.6f, 0.7f, 3.6f), new Vector3(0.16f, 1.4f, 0.16f), new Color(0.1f, 0.1f, 0.12f));
+        var rifle1 = Shape(PrimitiveType.Cube, "Rifle_1", stageRoot.transform, new Vector3(5.35f, 0.9f, 3.6f), new Vector3(0.12f, 1.7f, 0.12f), new Color(0.12f, 0.12f, 0.14f));
+        rifle1.transform.localRotation = Quaternion.Euler(0, 0, 18);
+        var rifle2 = Shape(PrimitiveType.Cube, "Rifle_2", stageRoot.transform, new Vector3(5.85f, 0.9f, 3.6f), new Vector3(0.12f, 1.7f, 0.12f), new Color(0.12f, 0.12f, 0.14f));
+        rifle2.transform.localRotation = Quaternion.Euler(0, 0, -18);
+        // Luzes verticais na frente do fundo.
         for (int i = 0; i < 7; i++)
         {
             float x = -6 + i * 2;
-            Shape(PrimitiveType.Cube, "WallLight_" + i, stageRoot.transform, new Vector3(x, 5.4f, 4.55f), new Vector3(0.08f, 2.4f, 0.08f), new Color(0.05f, 0.65f, 0.9f));
+            Shape(PrimitiveType.Cube, "WallLight_" + i, stageRoot.transform, new Vector3(x, 5.4f, 5.2f), new Vector3(0.08f, 2.4f, 0.08f), new Color(0.05f, 0.65f, 0.9f));
         }
         avatarRoot = new GameObject("Lobby_Player_Character");
         avatarRoot.transform.SetParent(stageRoot.transform, false);
         avatarRoot.transform.localPosition = new Vector3(0, 0.15f, 0);
         BuildAvatar(avatarRoot.transform);
+        // Companheiros de esquadrão nos pódios laterais.
+        var mateLeft = new GameObject("Lobby_Squadmate_Left");
+        mateLeft.transform.SetParent(stageRoot.transform, false);
+        mateLeft.transform.localPosition = new Vector3(-4.2f, -0.1f, 0.6f);
+        mateLeft.transform.localScale = new Vector3(0.85f, 0.85f, 0.85f);
+        BuildAvatar(mateLeft.transform, new Color(0.75f, 0.25f, 0.2f));
+        var mateRight = new GameObject("Lobby_Squadmate_Right");
+        mateRight.transform.SetParent(stageRoot.transform, false);
+        mateRight.transform.localPosition = new Vector3(4.2f, -0.1f, 0.6f);
+        mateRight.transform.localScale = new Vector3(0.85f, 0.85f, 0.85f);
+        BuildAvatar(mateRight.transform, new Color(0.2f, 0.6f, 0.25f));
 
         var light = FindObjectOfType<Light>();
         if (light == null)
@@ -205,6 +248,11 @@ public class BRMainLobby : MonoBehaviour
     private void BuildAvatar(Transform root)
     {
         Color suit = BRProfile.Instance != null ? BRProfile.Instance.CurrentSkinColor : new Color(0.12f, 0.42f, 0.72f);
+        BuildAvatar(root, suit);
+    }
+
+    private void BuildAvatar(Transform root, Color suit)
+    {
         Shape(PrimitiveType.Capsule, "Body", root, new Vector3(0, 1.35f, 0), new Vector3(0.72f, 0.95f, 0.42f), suit);
         Shape(PrimitiveType.Sphere, "Head", root, new Vector3(0, 2.55f, 0), new Vector3(0.43f, 0.48f, 0.4f), new Color(0.72f, 0.55f, 0.42f));
         Shape(PrimitiveType.Cube, "ChestRig", root, new Vector3(0, 1.48f, -0.22f), new Vector3(0.58f, 0.55f, 0.12f), new Color(0.08f, 0.12f, 0.16f));
@@ -220,6 +268,15 @@ public class BRMainLobby : MonoBehaviour
         if (avatarRoot == null) return;
         foreach (Transform c in avatarRoot.transform) Destroy(c.gameObject);
         BuildAvatar(avatarRoot.transform);
+    }
+
+    /// <summary>O avatar gira devagar no pódio, como vitrine de personagem.</summary>
+    private void Update()
+    {
+        if (avatarRoot != null)
+        {
+            avatarRoot.transform.Rotate(0, 18f * Time.deltaTime, 0);
+        }
     }
 
     private void RestoreCamera()
@@ -258,13 +315,8 @@ public class BRMainLobby : MonoBehaviour
         if (title == null) InitStyles();
 
         float w = Screen.width, h = Screen.height;
-        if (backgroundTexture != null)
-        {
-            GUI.color = Color.white;
-            GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false);
-            GUI.color = new Color(0.008f, 0.025f, 0.045f, 0.34f);
-            GUI.DrawTexture(new Rect(0, 0, w, h), Texture2D.whiteTexture);
-        }
+        // O fundo da ilha agora é um painel 3D atrás do palco (ver
+        // Build3DLobby): desenhar a imagem aqui por cima escondia o palco.
         GUI.color = new Color(0.015f, 0.035f, 0.06f, 0.92f);
         GUI.DrawTexture(new Rect(0, 0, w, h * 0.16f), Texture2D.whiteTexture);
         GUI.color = new Color(0.015f, 0.035f, 0.06f, 0.86f);
@@ -348,13 +400,14 @@ public class BRMainLobby : MonoBehaviour
             ? "Nível " + p.Level + "   •   Patente: " + p.RankTier + " (" + p.RankPoints + " pts)"
             : "Carregando perfil...";
         GUI.Label(new Rect(panel.x + 16, panel.y + 222, panel.width - 32, 22), info, subtitle);
+        if (p != null)
+        {
+            GUI.Label(new Rect(panel.x + 16, panel.y + 246, panel.width - 32, 22),
+                "⚔ " + p.Kills + " abates   •   🏆 " + p.Wins + " vitórias   •   🎮 " + p.Matches + " partidas", subtitle);
+        }
         if (!string.IsNullOrEmpty(seasonName))
         {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 246, panel.width - 32, 22), "Temporada: " + seasonName, subtitle);
-        }
-        if (!string.IsNullOrEmpty(announcements))
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 270, panel.width - 32, 44), "📢 " + announcements, subtitle);
+            GUI.Label(new Rect(panel.x + 16, panel.y + 270, panel.width - 32, 22), "Temporada: " + seasonName, subtitle);
         }
         if (GUI.Button(new Rect(panel.x + 16, panel.y + panel.height - 62, panel.width - 32, 48), "COMEÇAR", button))
         {
