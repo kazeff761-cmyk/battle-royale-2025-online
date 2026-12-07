@@ -64,6 +64,14 @@ public class MatchManager : MonoBehaviour
     public event Action<int> OnAliveChanged;
     public event Action<int> OnKillChanged;
 
+    /// <summary>Disparado quando o servidor envia "match:ended" (fim de partida online).
+    /// O HUD BR (BRRuntimeHUD) assina para mostrar o placar — o UIManager antigo
+    /// não existe mais neste fluxo, então o fim de partida chega por aqui.</summary>
+    public event Action<MatchEndedDto> OnMatchEndedUI;
+
+    /// <summary>Último resultado de partida recebido do servidor (null antes de terminar).</summary>
+    public MatchEndedDto LastMatchResult { get; private set; }
+
     private readonly Dictionary<string, NetworkPlayer> remotePlayers = new Dictionary<string, NetworkPlayer>();
     private Vector3 planeFrom;
     private Vector3 planeTo;
@@ -459,6 +467,8 @@ public class MatchManager : MonoBehaviour
     {
         if (dto == null) return;
         Phase = MatchPhase.Ended;
+        LastMatchResult = dto;
+        OnMatchEndedUI?.Invoke(dto);
         planeActive = false;
         SetLocalPlayerControl(false);
         onlineClient?.Disconnect();
