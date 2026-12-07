@@ -154,12 +154,6 @@ public class MatchEndedDto
 }
 
 [Serializable]
-public class AnnouncementDto
-{
-    public string message;
-}
-
-[Serializable]
 public class ErrorDto
 {
     public string error;

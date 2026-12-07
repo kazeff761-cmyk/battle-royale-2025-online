@@ -13,7 +13,6 @@ using UnityEngine;
 // ============================================================================
 public class NetworkPlayer : MonoBehaviour
 {
-    [Header("Identidade")]
     public string PlayerId { get; private set; }
     public string Username { get; private set; }
     public bool IsBot { get; private set; }
