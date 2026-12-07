@@ -326,12 +326,12 @@ public class ApiClient : MonoBehaviour
             if (error != null) { callback?.Invoke(null, error); return; }
             var wrapped = JsonUtility.FromJson<ProfileResponse>(json);
             PlayerProfile profile = wrapped != null ? wrapped.Profile : null;
-            if (profile == null || string.IsNullOrEmpty(profile.id))
+            if (profile == null || profile.id == 0)
             {
                 // Fallback: profile fields directly at top level.
                 profile = JsonUtility.FromJson<PlayerProfile>(json);
             }
-            if (profile == null || string.IsNullOrEmpty(profile.id))
+            if (profile == null || profile.id == 0)
             {
                 callback?.Invoke(null, "Perfil inválido.");
                 return;
