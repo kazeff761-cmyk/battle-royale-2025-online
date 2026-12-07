@@ -149,7 +149,11 @@ ProjectSettings/ProjectVersion.txt   2022.3.20f1
 ProjectSettings/ProjectSettings.asset (productName BATTLE ROYALE 2025, Android 24/34, IL2CPP)
 ```
 
-## 9. What was NOT tested
+## 9. Background image and QA
+
+The login screen and main lobby use `Assets/Resources/FF25_LobbyBackground.png`. It is bundled in the project and loaded with `Resources.Load`, so you do not need to add or upload the image separately. Run `python3 Tools/verify_project.py` for offline structural checks. See `QA_REPORT.md` for exactly what was and was not tested.
+
+## 10. What was NOT tested
 
 No Unity was available in this environment, so **nothing was compiled in
 Unity, no APK/EXE was built, and no real match was played**. See

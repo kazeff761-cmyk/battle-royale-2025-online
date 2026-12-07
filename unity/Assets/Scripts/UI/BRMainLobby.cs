@@ -45,11 +45,13 @@ public class BRMainLobby : MonoBehaviour
     private string announcements = "";
     private string shopStatus = "";
     private Vector2 itemScroll;
+    private Texture2D backgroundTexture;
 
     private void Start()
     {
         api = FindObjectOfType<ApiClient>();
         bootstrap = FindObjectOfType<BRGameBootstrap>();
+        backgroundTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
         if (stageRoot == null)
         {
             Build3DLobby();
@@ -62,6 +64,7 @@ public class BRMainLobby : MonoBehaviour
     {
         if (api == null) api = FindObjectOfType<ApiClient>();
         if (bootstrap == null) bootstrap = FindObjectOfType<BRGameBootstrap>();
+        if (backgroundTexture == null) backgroundTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
         if (stageRoot == null)
         {
             Build3DLobby();
@@ -255,6 +258,13 @@ public class BRMainLobby : MonoBehaviour
         if (title == null) InitStyles();
 
         float w = Screen.width, h = Screen.height;
+        if (backgroundTexture != null)
+        {
+            GUI.color = Color.white;
+            GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false);
+            GUI.color = new Color(0.008f, 0.025f, 0.045f, 0.34f);
+            GUI.DrawTexture(new Rect(0, 0, w, h), Texture2D.whiteTexture);
+        }
         GUI.color = new Color(0.015f, 0.035f, 0.06f, 0.92f);
         GUI.DrawTexture(new Rect(0, 0, w, h * 0.16f), Texture2D.whiteTexture);
         GUI.color = new Color(0.015f, 0.035f, 0.06f, 0.86f);

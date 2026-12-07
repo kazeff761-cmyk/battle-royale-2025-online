@@ -34,7 +34,36 @@ public class RuntimeBootstrap : MonoBehaviour
     private LootManager lootManager;
     private GameManager gameManager;
 
+    // Se a cena não tiver o bootstrap anexado (ou a anexação falhar),
+    // ele se cria sozinho ao carregar a cena — o jogo nunca pode ficar
+    // sem tela por causa disso. Se já existir um na cena, não duplica.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void AutoStart()
+    {
+        if (FindObjectOfType<RuntimeBootstrap>() == null)
+        {
+            new GameObject("RuntimeBootstrap").AddComponent<RuntimeBootstrap>();
+        }
+    }
+
     private void Awake()
+    {
+        try
+        {
+            AwakeImpl();
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogError("[RuntimeBootstrap] Falha ao montar o mundo/rede: " + e);
+        }
+        finally
+        {
+            // A tela de login TEM que aparecer mesmo que algo do mundo falhe.
+            BuildBRFlow();
+        }
+    }
+
+    private void AwakeImpl()
     {
         ForceLandscape();
 

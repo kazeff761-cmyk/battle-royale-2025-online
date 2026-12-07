@@ -39,6 +39,8 @@ public class BRGameBootstrap : MonoBehaviour
     /// <summary>Mostra a tela de login BR (tela inicial do jogo).</summary>
     public void ShowLogin()
     {
+        if (Api == null) Api = FindObjectOfType<ApiClient>();
+        if (Match == null) Match = FindObjectOfType<MatchManager>();
         if (loginScreen == null)
         {
             loginScreen = new GameObject("BR_LoginScreen").AddComponent<BRLoginScreen>();
@@ -79,6 +81,7 @@ public class BRGameBootstrap : MonoBehaviour
         {
             return;
         }
+        if (Match == null) Match = FindObjectOfType<MatchManager>();
         if (Match == null)
         {
             Debug.LogError("[BRGameBootstrap] MatchManager não configurado — não dá para iniciar a partida.");

@@ -25,12 +25,14 @@ public class BRLoginScreen : MonoBehaviour
     private bool autoLoginTried;
 
     private GUIStyle title, subtitle, button, field;
+    private Texture2D backgroundTexture;
 
     private void Awake()
     {
         api = FindObjectOfType<ApiClient>();
         bootstrap = FindObjectOfType<BRGameBootstrap>();
         username = PlayerPrefs.GetString(LastUserKey, string.Empty);
+        backgroundTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
     }
 
     private void Start()
@@ -91,8 +93,19 @@ public class BRLoginScreen : MonoBehaviour
         }
 
         float w = Screen.width, h = Screen.height;
-        GUI.color = new Color(0.018f, 0.045f, 0.075f);
-        GUI.DrawTexture(new Rect(0, 0, w, h), Texture2D.whiteTexture);
+        // Fundo incluído em Assets/Resources: funciona também no APK, sem caminho externo.
+        if (backgroundTexture != null)
+        {
+            GUI.color = Color.white;
+            GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false);
+            GUI.color = new Color(0.008f, 0.025f, 0.045f, 0.66f);
+            GUI.DrawTexture(new Rect(0, 0, w, h), Texture2D.whiteTexture);
+        }
+        else
+        {
+            GUI.color = new Color(0.018f, 0.045f, 0.075f);
+            GUI.DrawTexture(new Rect(0, 0, w, h), Texture2D.whiteTexture);
+        }
         GUI.color = new Color(0.025f, 0.18f, 0.24f, 0.55f);
         GUI.DrawTexture(new Rect(0, h * 0.66f, w, h * 0.34f), Texture2D.whiteTexture);
         GUI.color = new Color(0.05f, 0.55f, 0.72f, 0.65f);
@@ -147,6 +160,7 @@ public class BRLoginScreen : MonoBehaviour
             message = "Senha precisa ter ao menos 8 caracteres.";
             return;
         }
+        if (api == null) api = FindObjectOfType<ApiClient>();
         if (api == null)
         {
             message = "Sem conexão com o servidor. Tente de novo.";
