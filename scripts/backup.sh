@@ -1,5 +1,5 @@
 #!/bin/sh
-# Backup do banco do Battle Royale 2025 (SQLite).
+# Backup do banco do FF 25 (SQLite).
 # Uso: sh backend/scripts/backup.sh [caminho-do-db] [pasta-de-backups]
 # Faz checkpoint do WAL e copia o arquivo com data/hora no nome.
 set -e

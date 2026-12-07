@@ -1,4 +1,4 @@
-# Testes — Battle Royale 2025 Backend
+# Testes — FF 25 Backend
 
 Como rodar: `npm test` (usa só `node --test`, sem runner externo).
 Os testes HTTP/WS sobem o servidor real em subprocesso, com DB temporário

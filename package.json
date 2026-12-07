@@ -4,7 +4,7 @@
     "express": "^4.21.2",
     "ws": "^8.18.0"
   },
-  "description": "Backend real do Battle Royale 2025 Online — Express + WebSocket (ws) + SQLite persistente",
+  "description": "Backend real do FF 25 — Express + WebSocket (ws) + SQLite persistente",
   "engines": {
     "node": ">=22"
   },

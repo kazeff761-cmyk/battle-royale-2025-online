@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Motor de partida do Battle Royale 2025 (src/match.js).
+ * Motor de partida do FF 25 (src/match.js).
  *
  * - Partidas criadas por HTTP começam em `lobby`; começam quando o 1º
  *   jogador entra por WS (graça de 3s p/ outros entrarem) ou após 20s.

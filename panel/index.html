@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Painel Administrativo — FF 25</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>🎮 FF 25</h1><p>Painel Administrativo do Proprietário</p></header>
+<main>
+  <div id="msg"></div>
+
+  <!-- SETUP (só aparece na primeira execução, sem proprietário) -->
+  <section id="setupBox" class="card hidden">
+    <h2>Criar conta de proprietário</h2>
+    <p>Esta é a primeira execução. Crie a conta de proprietário com uma senha forte. Depois disso, ninguém mais poderá criar conta por aqui — só você cria contas de equipe dentro do painel.</p>
+    <input id="setupKey" type="password" placeholder="Chave de setup (OWNER_SETUP_KEY do servidor)" autocomplete="off">
+    <input id="setupUser" placeholder="Usuário do proprietário" autocomplete="username">
+    <input id="setupPass" type="password" placeholder="Senha (mín. 8 caracteres)" autocomplete="new-password">
+    <button id="setupBtn">Criar proprietário e entrar</button>
+    <button id="backToLoginBtn" class="small">Voltar ao login</button>
+  </section>
+
+  <!-- LOGIN -->
+  <section id="loginBox" class="card hidden">
+    <h2>Entrar no painel</h2>
+    <input id="loginUser" placeholder="Usuário" autocomplete="username">
+    <input id="loginPass" type="password" placeholder="Senha" autocomplete="current-password">
+    <button id="loginBtn">Entrar</button>
+    <button id="showSetupBtn" class="small">Primeira vez? Criar conta de proprietário</button>
+  </section>
+
+  <!-- PAINEL -->
+  <section id="panel" class="hidden">
+    <div class="topbar">
+      <span id="who"></span>
+      <button id="logoutBtn" class="small">Sair</button>
+    </div>
+    <nav class="tabs">
+      <button data-tab="players" class="active">Jogadores</button>
+      <button data-tab="items">Itens</button>
+      <button data-tab="matches">Partidas</button>
+      <button data-tab="notices">Avisos</button>
+      <button data-tab="staff">Equipe</button>
+      <button data-tab="audit">Auditoria</button>
+      <button data-tab="maintenance">Manutenção</button>
+    </nav>
+
+    <section id="tab-players" class="tab card">
+      <h2>Jogadores</h2>
+      <div class="row">
+        <input id="searchQ" placeholder="Buscar por apelido ou tag...">
+        <button id="searchBtn">Buscar</button>
+        <input id="newNick" placeholder="Novo jogador (apelido)">
+        <button id="addPlayerBtn">Cadastrar jogador</button>
+      </div>
+      <div id="playersList"></div>
+      <div id="playerDetail"></div>
+    </section>
+
+    <section id="tab-items" class="tab card hidden">
+      <h2>Catálogo de itens</h2>
+      <div class="row">
+        <input id="itemId" placeholder="ID do item (ex.: skin-lobo)">
+        <input id="itemName" placeholder="Nome (ex.: Skin Dourada)">
+        <select id="itemType"><option value="skin">Skin</option><option value="personagem">Personagem</option><option value="arma">Arma</option></select>
+        <input id="itemPrice" type="number" placeholder="Preço em diamantes">
+        <input id="itemRarity" placeholder="Raridade (ex.: Lendária)">
+        <button id="addItemBtn">Criar item</button>
+      </div>
+      <div id="catalogList"></div>
+    </section>
+
+    <section id="tab-matches" class="tab card hidden">
+      <h2>Histórico de partidas</h2>
+      <p>As partidas são registradas automaticamente pelo servidor ao fim de cada partida — não há cadastro manual.</p>
+      <div id="matchesList"></div>
+    </section>
+
+    <section id="tab-notices" class="tab card hidden">
+      <h2>Avisos e notificações</h2>
+      <div class="row">
+        <input id="noticeTitle" placeholder="Título">
+        <input id="noticeBody" placeholder="Mensagem">
+        <button id="sendNoticeBtn">Enviar aviso para todos</button>
+      </div>
+      <div id="noticesList"></div>
+    </section>
+
+    <section id="tab-staff" class="tab card hidden">
+      <h2>Equipe</h2>
+      <p>Só o proprietário/administrador cria contas de equipe aqui. Visitantes não conseguem criar conta.</p>
+      <div class="row">
+        <input id="staffUser" placeholder="Usuário">
+        <input id="staffPass" type="password" placeholder="Senha (mín. 8 caracteres)">
+        <select id="staffRole"><option value="administrador">Administrador</option><option value="moderador">Moderador</option><option value="suporte">Suporte</option></select>
+        <button id="addStaffBtn">Criar conta de equipe</button>
+      </div>
+      <div id="staffList"></div>
+    </section>
+
+    <section id="tab-audit" class="tab card hidden">
+      <h2>Auditoria — quem fez o quê</h2>
+      <div id="auditList"></div>
+    </section>
+
+    <section id="tab-maintenance" class="tab card hidden">
+      <h2>Manutenção do servidor</h2>
+      <div class="row">
+        <label><input type="checkbox" id="maintOn"> Manutenção ativa</label>
+        <input id="maintMsg" placeholder="Mensagem aos jogadores">
+        <button id="saveMaintBtn">Salvar</button>
+      </div>
+      <p id="maintState"></p>
+    </section>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

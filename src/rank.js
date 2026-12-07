@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Regras de progressão do Battle Royale 2025.
+ * Regras de progressão do FF 25.
  * - level = floor(sqrt(xp / 100)) + 1
  * - rankTier(points): Bronze <200, Prata <500, Ouro <900, Platina <1400,
  *   Diamante <2000, Mestre <3000, Lendário >=3000, com subníveis I/II/III

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Battle Royale 2025 Online — backend real.
+ * FF 25 — backend real.
  * Express + WebSocket puro (`ws`) + SQLite persistente (node:sqlite).
  * Sem Socket.IO, sem store em memória (o estado de jogo vive no SQLite;
  * o estado transitório da partida — posições, bots — vive no MatchManager
@@ -613,7 +613,7 @@ server.on('upgrade', (req, socket, head) => {
 
 if (require.main === module) {
   server.listen(PORT, () => {
-    console.log(`Battle Royale 2025 backend na porta ${PORT} (DB: ${DB_PATH})`);
+    console.log(`FF 25 backend na porta ${PORT} (DB: ${DB_PATH})`);
   });
 }
 

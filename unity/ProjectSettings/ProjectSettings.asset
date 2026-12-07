@@ -1,0 +1,34 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!129 &1
+PlayerSettings:
+  m_ObjectHideFlags: 0
+  serializedVersion: 21
+  productGUID: 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d
+  companyName: BattleRoyale2025
+  productName: BATTLE ROYALE 2025
+  defaultScreenOrientation: 4
+  defaultIsFullScreen: 1
+  defaultScreenWidth: 1920
+  defaultScreenHeight: 1080
+  runInBackground: 1
+  bundleVersion: 0.1.0
+  preloadedAssets: []
+  usePlayerLog: 1
+  resizableWindow: 1
+  gpuSkinning: 1
+  supportedAspectRatios:
+    _16_9: 1
+    _16_10: 1
+    _4_3: 1
+  m_SplashScreenBackgroundColor: {r: 0.05, g: 0.05, b: 0.07, a: 1}
+  m_ShowUnitySplashScreen: 1
+  android:
+    targetSdkVersion: 34
+    minSdkVersion: 24
+  scriptingBackend:
+    Android: 1
+    Standalone: 1
+  apiCompatibilityLevelPerPlatform:
+    Android: 2
+    Standalone: 2
