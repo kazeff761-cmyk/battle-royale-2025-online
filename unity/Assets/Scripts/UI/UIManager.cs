@@ -66,9 +66,27 @@ public class UIManager : MonoBehaviour
     public Button shopCloseButton;
     public TextMeshProUGUI shopStatusText;
 
+    [Header("Loja — Equipar")]
+    public TMP_InputField equipItemIdInput;
+    public Button equipButton;
+
     [Header("Passe")]
     public TextMeshProUGUI passInfoText;
     public Button passCloseButton;
+
+    [Header("Passe — Resgatar")]
+    public TMP_InputField passLevelInput;
+    public Button claimPassButton;
+    public TextMeshProUGUI passStatusText;
+
+    [Header("Skins")]
+    public Button skinsButton;
+    public GameObject skinsPanel;
+    public TextMeshProUGUI skinsListText;
+    public TMP_InputField skinsItemIdInput;
+    public Button skinsEquipButton;
+    public Button skinsCloseButton;
+    public TextMeshProUGUI skinsStatusText;
 
     [Header("Ranking")]
     public TextMeshProUGUI rankingListText;
@@ -110,6 +128,11 @@ public class UIManager : MonoBehaviour
         WireButton(profileButton, OnProfileButton);
         WireButton(logoutButton, OnLogoutButton);
         WireButton(buyButton, OnBuyButton);
+        WireButton(equipButton, OnEquipButton);
+        WireButton(claimPassButton, OnClaimPassButton);
+        WireButton(skinsButton, OnSkinsButton);
+        WireButton(skinsEquipButton, OnSkinsEquipButton);
+        WireButton(skinsCloseButton, () => { SetPanel(skinsPanel, false); });
         WireButton(shopCloseButton, () => { SetPanel(shopPanel, false); });
         WireButton(passCloseButton, () => { SetPanel(passPanel, false); });
         WireButton(rankingCloseButton, () => { SetPanel(rankingPanel, false); });
@@ -165,7 +188,7 @@ public class UIManager : MonoBehaviour
 
     private void ShowOnly(params GameObject[] panelsToShow)
     {
-        GameObject[] all = { loginPanel, lobbyPanel, shopPanel, passPanel, rankingPanel, friendsPanel, profilePanel, hudPanel, endPanel };
+        GameObject[] all = { loginPanel, lobbyPanel, shopPanel, passPanel, rankingPanel, friendsPanel, profilePanel, skinsPanel, hudPanel, endPanel };
         foreach (GameObject panel in all)
         {
             SetPanel(panel, false);
@@ -217,9 +240,9 @@ public class UIManager : MonoBehaviour
             SetLoginStatus("Usuário precisa ter ao menos 3 caracteres.");
             return false;
         }
-        if (password.Length < 10)
+        if (password.Length < 8)
         {
-            SetLoginStatus("Senha precisa ter ao menos 10 caracteres.");
+            SetLoginStatus("Senha precisa ter ao menos 8 caracteres.");
             return false;
         }
         return true;
@@ -230,6 +253,7 @@ public class UIManager : MonoBehaviour
         isLoggedIn = true;
         SetLoginStatus(string.Empty);
         RefreshLobby(profile);
+        RefreshEquippedAppearance();
         ShowLobby();
     }
 
@@ -388,7 +412,12 @@ public class UIManager : MonoBehaviour
         {
             if (error != null)
             {
-                if (shopListText != null) shopListText.text = "Erro ao carregar a loja: " + error;
+                // Sem conexão: mostra o catálogo com preços e avisa.
+                if (shopListText != null)
+                {
+                    shopListText.text = "⚠️ Sem conexão com o servidor: " + error + "\n\n" +
+                        SkinCatalog.ListText() + "\nÉ preciso estar online para comprar.";
+                }
                 return;
             }
             if (items == null || items.Length == 0)
@@ -428,6 +457,125 @@ public class UIManager : MonoBehaviour
             }
             if (shopStatusText != null) shopStatusText.text = "Compra concluída! ✅";
             RefreshLobby(profile);
+            RefreshShopList();
+        });
+    }
+
+    private void RefreshShopList()
+    {
+        OnShopButton();
+    }
+
+    // --- Equipar (Loja e Skins usam o mesmo fluxo) ------------------------------
+
+    private void OnEquipButton()
+    {
+        string itemId = equipItemIdInput != null ? equipItemIdInput.text.Trim() : string.Empty;
+        EquipItemById(itemId, shopStatusText);
+    }
+
+    private void OnSkinsEquipButton()
+    {
+        string itemId = skinsItemIdInput != null ? skinsItemIdInput.text.Trim() : string.Empty;
+        EquipItemById(itemId, skinsStatusText, () => OnSkinsButton());
+    }
+
+    /// <summary>Equipa um item pelo id: busca o tipo dele na loja e chama
+    /// POST /api/player/equip. Depois aplica a aparência no jogador local.</summary>
+    private void EquipItemById(string itemId, TextMeshProUGUI statusText, System.Action onDone = null)
+    {
+        if (string.IsNullOrEmpty(itemId))
+        {
+            if (statusText != null) statusText.text = "Digite o ID do item.";
+            return;
+        }
+        if (apiClient == null)
+        {
+            if (statusText != null) statusText.text = "Sem conexão com o servidor.";
+            return;
+        }
+        if (statusText != null) statusText.text = "Equipando...";
+        apiClient.GetShop((items, error) =>
+        {
+            if (error != null)
+            {
+                if (statusText != null) statusText.text = "Sem conexão: " + error;
+                return;
+            }
+            ShopItem found = null;
+            if (items != null)
+            {
+                foreach (ShopItem item in items)
+                {
+                    if (item != null && item.id == itemId) { found = item; break; }
+                }
+            }
+            if (found == null)
+            {
+                if (statusText != null) statusText.text = "Item não encontrado na loja: " + itemId;
+                return;
+            }
+            apiClient.EquipItem(found.id, found.type, (equipped, equipError) =>
+            {
+                if (equipError != null)
+                {
+                    if (statusText != null) statusText.text = "Falha ao equipar: " + equipError;
+                    return;
+                }
+                if (statusText != null) statusText.text = "Equipado: " + found.name + " ✅";
+                RefreshEquippedAppearance();
+                apiClient.GetProfile((profile, profileError) =>
+                {
+                    if (profileError == null) RefreshLobby(profile);
+                });
+                onDone?.Invoke();
+            });
+        });
+    }
+
+    /// <summary>Busca o inventário no servidor e aplica a skin/personagem/
+    /// arma equipada no jogador local. Sem conexão, mantém a aparência atual.</summary>
+    public void RefreshEquippedAppearance()
+    {
+        if (apiClient == null || matchManager == null || matchManager.localPlayer == null) return;
+        apiClient.GetInventory((items, equipped, error) =>
+        {
+            if (error != null || equipped == null) return;
+            if (matchManager.localPlayer != null)
+            {
+                SkinCatalog.ApplyToPlayer(matchManager.localPlayer, equipped);
+            }
+        });
+    }
+
+    // --- Skins ----------------------------------------------------------------------
+
+    private void OnSkinsButton()
+    {
+        SetPanel(skinsPanel, true);
+        if (skinsListText != null) skinsListText.text = "Carregando suas skins...";
+        if (skinsStatusText != null) skinsStatusText.text = string.Empty;
+        if (apiClient == null)
+        {
+            if (skinsListText != null)
+            {
+                skinsListText.text = "⚠️ Sem conexão com o servidor.\n\n" + SkinCatalog.ListText() +
+                    "\nÉ preciso estar online para comprar e equipar.";
+            }
+            return;
+        }
+        apiClient.GetInventory((items, equipped, error) =>
+        {
+            if (error != null)
+            {
+                if (skinsListText != null)
+                {
+                    skinsListText.text = "⚠️ Sem conexão com o servidor: " + error + "\n\n" +
+                        SkinCatalog.ListText() + "\nÉ preciso estar online para comprar e equipar.";
+                }
+                return;
+            }
+            if (skinsListText != null) skinsListText.text = SkinCatalog.OwnedListText(items, equipped);
         });
     }
 
@@ -462,6 +610,35 @@ public class UIManager : MonoBehaviour
                 }
             }
             if (passInfoText != null) passInfoText.text = sb.ToString();
+        });
+    }
+
+    // --- Passe — Resgatar -------------------------------------------------------
+
+    private void OnClaimPassButton()
+    {
+        string levelText = passLevelInput != null ? passLevelInput.text.Trim() : string.Empty;
+        if (string.IsNullOrEmpty(levelText) || !int.TryParse(levelText, out int level) || level < 1 || level > 30)
+        {
+            if (passStatusText != null) passStatusText.text = "Digite o nível da recompensa (1 a 30).";
+            return;
+        }
+        if (apiClient == null)
+        {
+            if (passStatusText != null) passStatusText.text = "Sem conexão com o servidor.";
+            return;
+        }
+        if (passStatusText != null) passStatusText.text = "Resgatando nível " + level + "...";
+        apiClient.ClaimPassReward(level, (profile, error) =>
+        {
+            if (error != null)
+            {
+                if (passStatusText != null) passStatusText.text = "Falha ao resgatar: " + error;
+                return;
+            }
+            if (passStatusText != null) passStatusText.text = "Recompensa do nível " + level + " resgatada! ✅";
+            if (profile != null) RefreshLobby(profile);
+            OnPassButton();
         });
     }
 

@@ -165,7 +165,7 @@ public class OnlineGameClient : MonoBehaviour
 {
     [Header("Backend")]
     [Tooltip("Base HTTP(S) do backend. O endereço ws:// ou wss:// é derivado daqui. Ex.: https://seu-backend.onrender.com")]
-    public string serverUrl = "http://localhost:3000";
+    public string serverUrl = "https://battle-royale-2025-online.onrender.com";
 
     [Header("Rede")]
     [Tooltip("Movimentos por segundo enviados ao servidor (limite 10/s).")]

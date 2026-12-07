@@ -127,6 +127,30 @@ public class BuyResponse
 }
 
 [Serializable]
+public class EquipResponse
+{
+    public bool ok;
+    public EquippedDto equipped;
+}
+
+[Serializable]
+public class InventoryResponse
+{
+    public ShopItem[] inventory;
+    public EquippedDto equipped;
+}
+
+[Serializable]
+public class ClaimPassResponse
+{
+    public bool ok;
+    public PassReward reward;
+    public PlayerProfile player;
+    public PlayerProfile user;
+    public PlayerProfile Profile => player ?? user;
+}
+
+[Serializable]
 public class PassReward
 {
     public int level;
@@ -221,7 +245,7 @@ public class ApiClient : MonoBehaviour
 
     [Header("Backend")]
     [Tooltip("Base URL do backend SEM /api no final. Ex.: https://seu-backend.onrender.com (produção) ou http://localhost:3000 (teste local).")]
-    public string serverUrl = "http://localhost:3000";
+    public string serverUrl = "https://battle-royale-2025-online.onrender.com";
 
     /// <summary>WebSocket base URL derived from serverUrl (http->ws, https->wss).</summary>
     public string WsUrl
@@ -378,6 +402,51 @@ public class ApiClient : MonoBehaviour
         StartCoroutine(GetJson<BattlePassInfo>("/api/pass", callback));
     }
 
+    /// <summary>POST /api/pass/claim {level} — resgata a recompensa do nível.</summary>
+    public void ClaimPassReward(int level, Action<PlayerProfile, string> callback)
+    {
+        StartCoroutine(PostJson<ClaimPassResponse>("/api/pass/claim",
+            JsonUtility.ToJson(new ClaimPassRequest { level = level }),
+            (response, error) =>
+            {
+                if (error != null) { callback?.Invoke(null, error); return; }
+                if (response != null && response.Profile != null)
+                {
+                    LastProfile = response.Profile;
+                    callback?.Invoke(LastProfile, null);
+                }
+                else
+                {
+                    // Recompensa aceita mas sem perfil: atualiza o perfil.
+                    GetProfile(callback);
+                }
+            }));
+    }
+
+    /// <summary>GET /api/player/inventory — itens que o jogador possui + equipados.</summary>
+    public void GetInventory(Action<ShopItem[], EquippedDto, string> callback)
+    {
+        StartCoroutine(GetJson<InventoryResponse>("/api/player/inventory",
+            (response, error) =>
+            {
+                if (error != null) { callback?.Invoke(null, null, error); return; }
+                callback?.Invoke(response != null ? response.inventory : null,
+                    response != null ? response.equipped : null, null);
+            }));
+    }
+
+    /// <summary>POST /api/player/equip {itemId, slot} — slot: skin | personagem | arma.</summary>
+    public void EquipItem(string itemId, string slot, Action<EquippedDto, string> callback)
+    {
+        StartCoroutine(PostJson<EquipResponse>("/api/player/equip",
+            JsonUtility.ToJson(new EquipRequest { itemId = itemId, slot = slot }),
+            (response, error) =>
+            {
+                if (error != null) { callback?.Invoke(null, error); return; }
+                callback?.Invoke(response != null ? response.equipped : null, null);
+            }));
+    }
+
     public void CreateMatch(string mode, Action<string, string> callback)
     {
         StartCoroutine(PostJson<CreateMatchResponse>("/api/matches/create",
@@ -512,10 +581,12 @@ public class ApiClient : MonoBehaviour
             return null;
         }
 
-        string serverMessage = MiniJson.GetString(request.downloadHandler.text ?? string.Empty, "error");
+        // Prefere a mensagem legível do servidor ("Usuário ou senha inválidos.")
+        // ao código do erro ("invalid_credentials").
+        string serverMessage = MiniJson.GetString(request.downloadHandler.text ?? string.Empty, "message");
         if (string.IsNullOrEmpty(serverMessage))
         {
-            serverMessage = MiniJson.GetString(request.downloadHandler.text ?? string.Empty, "message");
+            serverMessage = MiniJson.GetString(request.downloadHandler.text ?? string.Empty, "error");
         }
 
         if (!string.IsNullOrEmpty(serverMessage))
@@ -539,6 +610,19 @@ public class ApiClient : MonoBehaviour
     private class BuyRequest
     {
         public string itemId;
+    }
+
+    [Serializable]
+    private class EquipRequest
+    {
+        public string itemId;
+        public string slot;
+    }
+
+    [Serializable]
+    private class ClaimPassRequest
+    {
+        public int level;
     }
 
     [Serializable]
