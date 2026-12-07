@@ -324,20 +324,28 @@ public class RuntimeBootstrap : MonoBehaviour
         MeshFilter filter = part.AddComponent<MeshFilter>();
         filter.sharedMesh = mesh;
         MeshRenderer renderer = part.AddComponent<MeshRenderer>();
-        renderer.material = material;
+        // Sem shader no build, o material fica nulo e o objeto usa o
+        // material padrão (visível) em vez de quebrar a montagem do mundo.
+        if (material != null) renderer.material = material;
         return part;
     }
 
     private static Material SolidMaterial(Color color)
     {
-        Material mat = new Material(Shader.Find("Standard"));
+        Shader shader = Shader.Find("Standard");
+        if (shader == null) shader = Shader.Find("Diffuse");
+        if (shader == null) return null;
+        Material mat = new Material(shader);
         mat.color = color;
         return mat;
     }
 
     private static Material TransparentMaterial(Color color)
     {
-        Material mat = new Material(Shader.Find("Standard"));
+        Shader shader = Shader.Find("Standard");
+        if (shader == null) shader = Shader.Find("Diffuse");
+        if (shader == null) return null;
+        Material mat = new Material(shader);
         mat.color = color;
         mat.SetFloat("_Mode", 3f);
         mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);

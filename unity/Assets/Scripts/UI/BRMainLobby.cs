@@ -31,9 +31,14 @@ public class BRMainLobby : MonoBehaviour
     private float oldFov;
     private bool oldCameraSaved;
 
-    private GUIStyle title, subtitle, button, tiny, header, card, wrap;
+    private GUIStyle title, subtitle, button, tiny, header, card, wrap, navButton;
     private float uiScale = 1f;
     private int selectedMode; // 0 solo, 1 duo, 2 squad
+
+    /// <summary>Verdadeiro quando o painel 3D com a imagem foi criado na cena.</summary>
+    private bool backdropInScene;
+    /// <summary>Verdadeiro se montar o palco 3D falhou: a tela usa o fundo 2D.</summary>
+    private bool stageBuildFailed;
 
     private ApiClient api;
     private BRGameBootstrap bootstrap;
@@ -149,10 +154,24 @@ public class BRMainLobby : MonoBehaviour
         });
     }
 
+    /// <summary>Primeiro shader disponível na lista (nunca devolve nulo se
+    /// algum existir). Shader.Find devolve nulo no APK quando o shader foi
+    /// cortado do build — usar o resultado sem checar quebra o jogo.</summary>
+    private static Shader FindShader(params string[] names)
+    {
+        foreach (string n in names)
+        {
+            Shader s = Shader.Find(n);
+            if (s != null) return s;
+        }
+        return null;
+    }
+
     private Material MakeMat(Color c, float metallic = 0f)
     {
-        var shader = Shader.Find("Standard");
-        var m = new Material(shader != null ? shader : Shader.Find("Diffuse"));
+        var shader = FindShader("Standard", "Diffuse");
+        if (shader == null) return null;
+        var m = new Material(shader);
         m.color = c;
         if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", metallic);
         return m;
@@ -166,13 +185,34 @@ public class BRMainLobby : MonoBehaviour
         g.transform.localPosition = pos;
         g.transform.localScale = scale;
         var r = g.GetComponent<Renderer>();
-        if (r) r.material = MakeMat(color);
+        // Sem shader no build, mantém o material padrão da primitiva
+        // (branco, mas visível) em vez de quebrar a montagem do palco.
+        Material mat = MakeMat(color);
+        if (r != null && mat != null) r.material = mat;
         var col = g.GetComponent<Collider>();
         if (col) Destroy(col);
         return g;
     }
 
+    /// <summary>Monta o palco 3D com proteção: se qualquer parte falhar,
+    /// registra a falha e o lobby usa o fundo 2D — nunca fica só no escuro.</summary>
     private void Build3DLobby()
+    {
+        try
+        {
+            backdropInScene = false;
+            stageBuildFailed = false;
+            Build3DLobbyImpl();
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogError("[BRMainLobby] Falha ao montar o palco 3D: " + e);
+            stageBuildFailed = true;
+            backdropInScene = false;
+        }
+    }
+
+    private void Build3DLobbyImpl()
     {
         stageRoot = new GameObject("BR_3D_LOBBY_STAGE");
         var cam = Camera.main;
@@ -203,18 +243,26 @@ public class BRMainLobby : MonoBehaviour
         // A imagem da ilha vira o fundo DENTRO da cena 3D, atrás do palco:
         // antes ela era desenhada por cima de tudo na tela e escondia o
         // palco, o avatar e os objetos — por isso o lobby parecia vazio.
+        // CUIDADO: Unlit/Texture é cortado do build quando nada o usa;
+        // Shader.Find sem checar devolve nulo e o `new Material(null)`
+        // derruba a montagem do palco inteiro (foi o que aconteceu no #11).
         if (backgroundTexture != null)
         {
-            var backdrop = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            backdrop.name = "Lobby_Backdrop";
-            backdrop.transform.SetParent(stageRoot.transform, false);
-            backdrop.transform.localPosition = new Vector3(0, 4.5f, 7.5f);
-            backdrop.transform.localRotation = Quaternion.Euler(0, 180, 0);
-            backdrop.transform.localScale = new Vector3(38, 21, 1);
-            var backdropMat = new Material(Shader.Find("Unlit/Texture"));
-            backdropMat.mainTexture = backgroundTexture;
-            backdrop.GetComponent<Renderer>().material = backdropMat;
-            Destroy(backdrop.GetComponent<Collider>());
+            Shader bgShader = FindShader("Unlit/Texture", "Standard", "Diffuse");
+            if (bgShader != null)
+            {
+                var backdrop = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                backdrop.name = "Lobby_Backdrop";
+                backdrop.transform.SetParent(stageRoot.transform, false);
+                backdrop.transform.localPosition = new Vector3(0, 4.5f, 7.5f);
+                backdrop.transform.localRotation = Quaternion.Euler(0, 180, 0);
+                backdrop.transform.localScale = new Vector3(38, 21, 1);
+                var backdropMat = new Material(bgShader);
+                backdropMat.mainTexture = backgroundTexture;
+                backdrop.GetComponent<Renderer>().material = backdropMat;
+                Destroy(backdrop.GetComponent<Collider>());
+                backdropInScene = true;
+            }
         }
 
         // Chão do palco.
@@ -332,6 +380,8 @@ public class BRMainLobby : MonoBehaviour
         header = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(16 * uiScale), fontStyle = FontStyle.Bold };
         header.normal.textColor = Color.white;
         card = new GUIStyle(GUI.skin.box);
+        // Botões das abas: fonte menor para caberem 7 abas sem cortar o texto.
+        navButton = new GUIStyle(GUI.skin.button) { fontSize = Mathf.RoundToInt(12 * uiScale), fontStyle = FontStyle.Bold };
     }
 
     private void OnGUI()
@@ -341,8 +391,15 @@ public class BRMainLobby : MonoBehaviour
         if (title == null) InitStyles();
 
         float w = Screen.width, h = Screen.height;
-        // O fundo da ilha agora é um painel 3D atrás do palco (ver
-        // Build3DLobby): desenhar a imagem aqui por cima escondia o palco.
+        // Se o painel 3D não foi criado (ou falhou), a imagem volta a ser
+        // desenhada na tela: o lobby nunca fica só no fundo escuro.
+        if ((!backdropInScene || stageBuildFailed) && backgroundTexture != null)
+        {
+            GUI.color = Color.white;
+            GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false);
+            GUI.color = new Color(0.008f, 0.025f, 0.045f, 0.34f);
+            GUI.DrawTexture(new Rect(0, 0, w, h), Texture2D.whiteTexture);
+        }
         GUI.color = new Color(0.015f, 0.035f, 0.06f, 0.92f);
         GUI.DrawTexture(new Rect(0, 0, w, h * 0.16f), Texture2D.whiteTexture);
         GUI.color = new Color(0.015f, 0.035f, 0.06f, 0.86f);
@@ -363,8 +420,8 @@ public class BRMainLobby : MonoBehaviour
         string[] nav = { "INÍCIO", "PERSONAGEM", "COFRE", "LOJA", "PASSES", "EVENTOS", "AJUSTES" };
         for (int i = 0; i < nav.Length; i++)
         {
-            float bw = Mathf.Min(130, (w - 28 - (nav.Length - 1) * 5) / nav.Length);
-            if (GUI.Button(new Rect(14 + i * (bw + 5), navY, bw, 34), nav[i], button))
+            float bw = Mathf.Min(150, (w - 28 - (nav.Length - 1) * 5) / nav.Length);
+            if (GUI.Button(new Rect(14 + i * (bw + 5), navY, bw, 34), nav[i], navButton))
             {
                 page = (Page)i;
                 itemScroll = Vector2.zero;
@@ -751,9 +808,9 @@ public class BRMainLobby : MonoBehaviour
             text += "Diamantes: ◆ " + p.Diamonds + "\n";
             text += "Verificado: " + (p.Verified ? "Sim ✔" : "Não") + "\n\n";
         }
-        if (api != null) text += "Servidor: " + api.serverUrl + "\n";
+        if (api != null) text += "Servidor: onrender.com\n";
         text += "Idioma: Português";
-        GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 30, 140), text, subtitle);
+        GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 30, 140), text, wrap);
         if (GUI.Button(new Rect(panel.x + 16, panel.y + panel.height - 62, panel.width - 32, 48), "SAIR DA CONTA", button))
         {
             if (bootstrap == null) bootstrap = FindObjectOfType<BRGameBootstrap>();
