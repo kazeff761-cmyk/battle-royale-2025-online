@@ -215,7 +215,7 @@ public class BRMainLobby : MonoBehaviour
     private void RefreshAvatar()
     {
         if (avatarRoot == null) return;
-        foreach (Transform c in avatarRoot) Destroy(c.gameObject);
+        foreach (Transform c in avatarRoot.transform) Destroy(c.gameObject);
         BuildAvatar(avatarRoot.transform);
     }
 
