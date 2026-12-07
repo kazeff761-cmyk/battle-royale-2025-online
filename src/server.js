@@ -42,7 +42,7 @@ if (!JWT_SECRET) console.warn('[AVISO] JWT_SECRET não definido — usando segre
 const SECRET = JWT_SECRET || require('crypto').randomBytes(32).toString('hex');
 const OWNER_SETUP_KEY = process.env.OWNER_SETUP_KEY || '';
 const DB_PATH = path.resolve(__dirname, '..', process.env.DB_PATH || './data/game.db');
-const PANEL_DIR = path.resolve(__dirname, '..', '..', 'panel');
+const PANEL_DIR = path.resolve(__dirname, '..', 'panel');
 
 const db = initDb(DB_PATH);
 const manager = new MatchManager(db);
