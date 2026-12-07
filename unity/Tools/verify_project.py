@@ -103,6 +103,21 @@ ebs = read(ebs_path) if os.path.isfile(ebs_path) else ""
 check("EditorBuildSettings registra Assets/Scenes/Main.unity habilitada",
       "path: Assets/Scenes/Main.unity" in ebs and "enabled: 1" in ebs)
 
+# ---------- 4b. PlayerSettings sem armadilhas que travam o build ----------
+# LICAO DOS BUILDS #16/#17: o rebuild tinha m_BuildTargetGraphicsAPIs
+# com Android = API 3 (Direct3D12, invalido no Android) e o build travava
+# com SIGSEGV em GetShaderVariant na exportacao. O projeto antigo nao
+# tinha esse bloco (usa o padrao OpenGLES3). E activeInputHandler: 1
+# (Input System novo) sem o pacote, com codigo usando o Input antigo.
+ps_path = os.path.join(ROOT, "ProjectSettings/ProjectSettings.asset")
+ps = read(ps_path) if os.path.isfile(ps_path) else ""
+check("PlayerSettings: sem m_BuildTargetGraphicsAPIs com Direct3D no Android",
+      "m_BuildTargetGraphicsAPIs" not in ps or "- 3" not in ps,
+      "Android com API Direct3D12 trava a compilacao de shaders")
+check("PlayerSettings: activeInputHandler nao e 1 sem o pacote Input System",
+      "activeInputHandler: 1" not in ps,
+      "o codigo usa Input antigo (Input.touches/GetMouseButton)")
+
 # ---------- 5. manifest.json com os modulos embutidos necessarios ----------
 # LICAO DO BUILD #15: manifest vazio corta os modulos embutidos (imgui,
 # unitywebrequest, audio, physics) e o build falha com CS1069 (GUIStyle
