@@ -1,305 +1,530 @@
 'use strict';
-/**
- * Testes HTTP da API (servidor real, DB temporário, porta 3211).
- * Cobre: health/status, setup do proprietário, auth, perfil, loja,
- * passe, amigos, partidas HTTP, ranking, temporada, histórico e
- * todas as rotas admin + permissões por cargo.
- */
+
+// Testes de API do backend FF 25 (rebuild).
+// Sobe o servidor em processo, em porta efêmera, com banco temporário.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startTestServer, api, register } = require('./helpers');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const WebSocket = require('ws');
 
-let srv;
-let ownerToken; let adminToken; let modToken; let supToken;
-let alice; let bob; // {token, player}
-let matchId;
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ff25-test-'));
+const dbPath = path.join(tmpDir, 'ff25.db');
+process.env.DB_PATH = dbPath;
+process.env.JWT_SECRET = 'test-jwt-secret';
+process.env.OWNER_SETUP_KEY = 'test-setup-key';
+process.env.SEASON_ID = 'S2025';
+process.env.SEASON_NAME = 'Horizonte Final';
 
-test.before(async () => { srv = await startTestServer(3211); });
-test.after(() => srv.stop());
+const { createServer } = require('../src/server');
+
+let base;
+let server;
+let db;
+let manager;
+
+async function api(method, p, opts = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  const res = await fetch(`${base}${p}`, {
+    method,
+    headers,
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  });
+  let json = null;
+  try {
+    json = await res.json();
+  } catch {
+    json = null;
+  }
+  return { status: res.status, json };
+}
+
+async function register(username, password = 'senha1234') {
+  const r = await api('POST', '/api/auth/register', { body: { username, displayName: username, password } });
+  assert.equal(r.status, 201, `registro de ${username}: ${JSON.stringify(r.json)}`);
+  return r.json;
+}
+
+async function login(username, password = 'senha1234') {
+  return api('POST', '/api/auth/login', { body: { username, password } });
+}
+
+let owner; // { token, user }
+let jogador1; // { token, user }
+
+test.before(async () => {
+  const started = await createServer(0, dbPath);
+  server = started.server;
+  db = started.db;
+  manager = started.manager;
+  base = `http://127.0.0.1:${started.port}`;
+});
+
+test.after(async () => {
+  manager.shutdown();
+  await new Promise((resolve) => server.close(resolve));
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
 
 test('health e status', async () => {
-  const h = await api(srv.base, 'GET', '/health');
+  const h = await api('GET', '/health');
   assert.equal(h.status, 200);
-  assert.equal(h.json.ok, true);
-  const s = await api(srv.base, 'GET', '/api/status');
+  assert.deepEqual(h.json, { status: 'ok' });
+
+  const s = await api('GET', '/api/status');
   assert.equal(s.status, 200);
+  assert.equal(s.json.season.id, 'S2025');
+  assert.equal(s.json.season.name, 'Horizonte Final');
+  assert.equal(typeof s.json.season.endsAt, 'string');
   assert.equal(s.json.maintenance, false);
-  assert.equal(s.json.season.id, 'T1');
-  const season = await api(srv.base, 'GET', '/api/season');
-  assert.equal(season.json.id, 'T1');
-  assert.match(season.json.name, /Temporada 1/);
+  assert.deepEqual(s.json.announcements, []);
+  assert.equal(s.json.playersOnline, 0);
 });
 
-test('setup do proprietário: cria uma vez, segunda vez 409', async () => {
-  const r1 = await api(srv.base, 'POST', '/api/setup/owner', { username: 'dono', password: 'senha1234' }, null, { 'x-setup-key': 'test-setup-key' });
-  assert.equal(r1.status, 201);
-  const bad = await api(srv.base, 'POST', '/api/setup/owner', { username: 'outro', password: 'senha1234' }, null, { 'x-setup-key': 'chave-errada' });
-  assert.equal(bad.status, 403);
-  const r2 = await api(srv.base, 'POST', '/api/setup/owner', { username: 'dono2', password: 'senha1234' }, null, { 'x-setup-key': 'test-setup-key' });
-  assert.equal(r2.status, 409);
-  const login = await api(srv.base, 'POST', '/api/auth/login', { username: 'dono', password: 'senha1234' });
-  assert.equal(login.status, 200);
-  ownerToken = login.json.token;
-  assert.equal(login.json.player.role, 'proprietario');
+test('setup owner: chave errada 403, ok na 1ª vez, 403 na 2ª vez', async () => {
+  const wrong = await api('POST', '/api/setup/owner', {
+    headers: { 'x-setup-key': 'chave-errada' },
+    body: { username: 'dono', password: 'senha1234' },
+  });
+  assert.equal(wrong.status, 403);
+
+  const ok = await api('POST', '/api/setup/owner', {
+    headers: { 'x-setup-key': 'test-setup-key' },
+    body: { username: 'dono', password: 'senha1234' },
+  });
+  assert.equal(ok.status, 201, JSON.stringify(ok.json));
+  assert.equal(ok.json.user.role, 'proprietario');
+  assert.equal(typeof ok.json.token, 'string');
+  owner = ok.json;
+
+  const again = await api('POST', '/api/setup/owner', {
+    headers: { 'x-setup-key': 'test-setup-key' },
+    body: { username: 'outro', password: 'senha1234' },
+  });
+  assert.equal(again.status, 403);
+  assert.equal(again.json.error, 'owner_exists');
 });
 
-test('registro e login de jogadores', async () => {
-  alice = await register(srv.base, 'alice');
-  bob = await register(srv.base, 'bob');
-  assert.equal(alice.player.role, 'jogador');
-  assert.equal(alice.player.level, 1);
-  assert.equal(alice.player.rankTier, 'Bronze III');
-  assert.equal(alice.player.diamonds, 0);
-  const dup = await api(srv.base, 'POST', '/api/auth/register', { username: 'alice', password: 'senha1234' });
-  assert.equal(dup.status, 400);
-  const short = await api(srv.base, 'POST', '/api/auth/register', { username: 'ab', password: 'senha1234' });
-  assert.equal(short.status, 400);
-  const wrong = await api(srv.base, 'POST', '/api/auth/login', { username: 'alice', password: 'errada123' });
-  assert.equal(wrong.status, 401);
-  const noAuth = await api(srv.base, 'GET', '/api/player/profile');
-  assert.equal(noAuth.status, 401);
-  const badToken = await api(srv.base, 'GET', '/api/player/profile', undefined, 'token-invalido');
-  assert.equal(badToken.status, 401);
-});
+test('auth: registro, duplicado 409, senha curta 400, login ok, login errado 401', async () => {
+  jogador1 = await register('jogador1');
+  assert.equal(jogador1.user.role, 'jogador');
+  assert.equal(jogador1.user.diamonds, 0);
 
-test('perfil: ler e trocar displayName', async () => {
-  const p = await api(srv.base, 'GET', '/api/player/profile', undefined, alice.token);
-  assert.equal(p.json.player.username, 'alice');
-  const up = await api(srv.base, 'PATCH', '/api/player/profile', { displayName: 'Alice Pro' }, alice.token);
-  assert.equal(up.status, 200);
-  assert.equal(up.json.player.displayName, 'Alice Pro');
-});
-
-test('loja: catálogo, 402 sem diamantes, compra, 409 duplicada, equipar', async () => {
-  const shop = await api(srv.base, 'GET', '/api/shop', undefined, alice.token);
-  assert.equal(shop.status, 200);
-  assert.ok(shop.json.items.length >= 12);
-  const lobo = shop.json.items.find((i) => i.id === 'skin-lobo');
-  assert.equal(lobo.price, 300);
-  const poor = await api(srv.base, 'POST', '/api/shop/buy', { itemId: 'skin-lobo' }, alice.token);
-  assert.equal(poor.status, 402);
-  assert.equal(poor.json.error, 'insufficient_diamonds');
-  // Admin dá diamantes.
-  const grant = await api(srv.base, 'POST', `/api/admin/players/${alice.player.id}/diamonds`, { delta: 2000, reason: 'teste' }, ownerToken);
-  assert.equal(grant.status, 200);
-  assert.equal(grant.json.player.diamonds, 2000);
-  const buy = await api(srv.base, 'POST', '/api/shop/buy', { itemId: 'skin-lobo' }, alice.token);
-  assert.equal(buy.status, 200);
-  assert.equal(buy.json.player.diamonds, 1700);
-  const dup = await api(srv.base, 'POST', '/api/shop/buy', { itemId: 'skin-lobo' }, alice.token);
+  const dup = await api('POST', '/api/auth/register', {
+    body: { username: 'jogador1', displayName: 'jogador1', password: 'senha1234' },
+  });
   assert.equal(dup.status, 409);
-  const inv = await api(srv.base, 'GET', '/api/player/inventory', undefined, alice.token);
-  assert.ok(inv.json.inventory.some((i) => i.id === 'skin-lobo'));
-  const equip = await api(srv.base, 'POST', '/api/player/equip', { itemId: 'skin-lobo', slot: 'skin' }, alice.token);
+
+  const short = await api('POST', '/api/auth/register', {
+    body: { username: 'curto', displayName: 'curto', password: '123' },
+  });
+  assert.equal(short.status, 400);
+
+  const ok = await login('jogador1');
+  assert.equal(ok.status, 200);
+  assert.equal(typeof ok.json.token, 'string');
+  assert.equal(ok.json.user.username, 'jogador1');
+
+  const bad = await login('jogador1', 'senha-errada');
+  assert.equal(bad.status, 401);
+  assert.equal(bad.json.error, 'invalid_credentials');
+
+  const missing = await login('inexistente');
+  assert.equal(missing.status, 401);
+});
+
+test('loja: sem saldo 402, compra ok, duplicado 409, equipar sem ter 403, equipar ok', async () => {
+  const user = await register('lojista');
+
+  const noMoney = await api('POST', '/api/shop/buy', { token: user.token, body: { itemId: 'arma-pistola' } });
+  assert.equal(noMoney.status, 402);
+
+  const grant = await api('POST', `/api/admin/users/${user.user.id}/diamonds`, {
+    token: owner.token,
+    body: { amount: 1000 },
+  });
+  assert.equal(grant.status, 200, JSON.stringify(grant.json));
+  assert.equal(grant.json.user.diamonds, 1000);
+
+  const buy = await api('POST', '/api/shop/buy', { token: user.token, body: { itemId: 'skin-lobo' } });
+  assert.equal(buy.status, 200);
+  assert.equal(buy.json.diamonds, 700);
+  assert.equal(buy.json.item.id, 'skin-lobo');
+
+  const dup = await api('POST', '/api/shop/buy', { token: user.token, body: { itemId: 'skin-lobo' } });
+  assert.equal(dup.status, 409);
+
+  const equipMissing = await api('POST', '/api/player/equip', { token: user.token, body: { itemId: 'arma-m4' } });
+  assert.equal(equipMissing.status, 403);
+
+  const equip = await api('POST', '/api/player/equip', { token: user.token, body: { itemId: 'skin-lobo' } });
   assert.equal(equip.status, 200);
   assert.equal(equip.json.equipped.skin, 'skin-lobo');
-  const wrongSlot = await api(srv.base, 'POST', '/api/player/equip', { itemId: 'skin-lobo', slot: 'arma' }, alice.token);
-  assert.equal(wrongSlot.status, 400);
-  const notOwned = await api(srv.base, 'POST', '/api/player/equip', { itemId: 'arma-ak', slot: 'arma' }, alice.token);
-  assert.equal(notOwned.status, 403);
+
+  const shop = await api('GET', '/api/shop', { token: user.token });
+  assert.equal(shop.status, 200);
+  assert.equal(shop.json.items.length, 12);
+  assert.ok(shop.json.owned.includes('skin-lobo'));
+  assert.equal(shop.json.equipped.skin, 'skin-lobo');
+
+  const inv = await api('GET', '/api/player/inventory', { token: user.token });
+  assert.equal(inv.status, 200);
+  assert.equal(inv.json.items.length, 1);
+  assert.equal(inv.json.equipped.skin, 'skin-lobo');
 });
 
-test('passe: ver, resgatar nível 1, 409 duplicado, 403 nível alto', async () => {
-  const pass = await api(srv.base, 'GET', '/api/pass', undefined, alice.token);
-  assert.equal(pass.json.level, 1);
-  assert.ok(pass.json.rewards.length >= 30);
-  assert.deepEqual(pass.json.claimed, []);
-  const claim = await api(srv.base, 'POST', '/api/pass/claim', { level: 1 }, alice.token);
-  assert.equal(claim.status, 200);
-  assert.equal(claim.json.reward.type, 'diamonds');
-  assert.equal(claim.json.player.diamonds, 1725); // 1700 + 25
-  const dup = await api(srv.base, 'POST', '/api/pass/claim', { level: 1 }, alice.token);
-  assert.equal(dup.status, 409);
-  const high = await api(srv.base, 'POST', '/api/pass/claim', { level: 30 }, alice.token);
-  assert.equal(high.status, 403);
-});
-
-test('hall das temporadas: listar 9 passes, resgatar, 409, 403, 404', async () => {
-  const shop = await api(srv.base, 'GET', '/api/shop', undefined, bob.token);
-  const shopIds = shop.json.items.map((i) => i.id);
-  const pass = await api(srv.base, 'GET', '/api/pass', undefined, bob.token);
+test('passes: 9 seasons, claim 2017 nível 1 = 25 diamantes, duplicado 409, nível alto 403, temporada inválida 404, clássico ok', async () => {
+  const user = await register('passageiro');
+  const pass = await api('GET', '/api/pass', { token: user.token });
   assert.equal(pass.status, 200);
+  // Compatibilidade do formato antigo: level/xp/xpToNext/rewards/claimed no topo.
+  assert.equal(pass.json.level, 1);
+  assert.equal(pass.json.xp, 0);
+  assert.equal(pass.json.xpToNext, 100);
+  assert.equal(pass.json.rewards.length, 30);
+  assert.deepEqual(pass.json.claimed, []);
+  // Hall das Temporadas: 9 passes.
   assert.equal(pass.json.seasons.length, 9);
-  assert.deepEqual(pass.json.seasons.map((s) => s.year), [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]);
-  assert.ok(pass.json.seasons.every((s) => s.rewards.length === 10));
-  // Jogador nível 1: liberou 1 nível da temporada 2017, nenhum das outras.
-  assert.equal(pass.json.seasons[0].level, 1);
-  assert.equal(pass.json.seasons[1].level, 0);
-  assert.equal(pass.json.seasons[8].level, 0);
-  // Recompensas usam só diamantes e os itens do catálogo do servidor.
+  const years = pass.json.seasons.map((s) => s.year);
+  assert.deepEqual(years, [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]);
+  assert.equal(pass.json.seasons[0].name, 'Origens da Ilha');
+  assert.equal(pass.json.seasons[8].name, 'Horizonte Final');
   for (const s of pass.json.seasons) {
-    for (const r of s.rewards) {
-      assert.ok(r.type === 'diamonds' || r.type === 'item');
-      assert.equal(r.globalLevel, (s.year - 2017) * 10 + r.level);
-      if (r.type === 'diamonds') assert.ok(r.amount > 0);
-      if (r.type === 'item') assert.ok(shopIds.includes(r.itemId), `item ${r.itemId} fora do catálogo`);
-    }
+    assert.equal(s.rewards.length, 10);
+    assert.equal(typeof s.progress, 'number');
+    assert.ok(s.progress >= 0 && s.progress <= 10);
   }
-  assert.equal(pass.json.seasons[0].rewards[4].type, 'item');
-  assert.equal(pass.json.seasons[0].rewards[4].itemId, 'skin-selva');
-  // Resgatar nível 1 de 2017 (25 diamantes) e tentar de novo (409).
-  const claim = await api(srv.base, 'POST', '/api/pass/claim', { seasonId: 'S2017', level: 1 }, bob.token);
-  assert.equal(claim.status, 200);
-  assert.equal(claim.json.reward.type, 'diamonds');
-  assert.equal(claim.json.reward.amount, 25);
-  assert.equal(claim.json.reward.seasonId, 'S2017');
-  assert.equal(claim.json.player.diamonds, 25);
-  const dup = await api(srv.base, 'POST', '/api/pass/claim', { seasonId: 'S2017', level: 1 }, bob.token);
+  assert.equal(pass.json.seasons[0].progress, 1); // nível 1, temporada 2017
+
+  const before = (await api('GET', '/api/player/profile', { token: user.token })).json;
+  assert.equal(before.diamonds, 0);
+
+  const claim1 = await api('POST', '/api/pass/claim', {
+    token: user.token,
+    body: { seasonId: 'S2017', level: 1 },
+  });
+  assert.equal(claim1.status, 200, JSON.stringify(claim1.json));
+  assert.deepEqual(claim1.json.reward, { type: 'diamonds', amount: 25 });
+  assert.equal(claim1.json.diamonds, 25);
+
+  const dup = await api('POST', '/api/pass/claim', {
+    token: user.token,
+    body: { seasonId: 'S2017', level: 1 },
+  });
   assert.equal(dup.status, 409);
-  // Nível 2 de 2017 e nível 1 de 2025: jogador nível 1 não alcançou (403).
-  const high = await api(srv.base, 'POST', '/api/pass/claim', { seasonId: 'S2017', level: 2 }, bob.token);
+
+  const high = await api('POST', '/api/pass/claim', {
+    token: user.token,
+    body: { seasonId: 'S2017', level: 10 },
+  });
   assert.equal(high.status, 403);
-  const far = await api(srv.base, 'POST', '/api/pass/claim', { seasonId: 'S2025', level: 1 }, bob.token);
-  assert.equal(far.status, 403);
-  // Temporada inexistente (404) e nível fora da temporada (404).
-  const bad = await api(srv.base, 'POST', '/api/pass/claim', { seasonId: 'S9999', level: 1 }, bob.token);
-  assert.equal(bad.status, 404);
-  const badLevel = await api(srv.base, 'POST', '/api/pass/claim', { seasonId: 'S2017', level: 11 }, bob.token);
-  assert.equal(badLevel.status, 404);
-  // O passe clássico continua igual (compatibilidade).
-  const legacy = await api(srv.base, 'GET', '/api/pass', undefined, bob.token);
-  assert.ok(legacy.json.rewards.length >= 30);
-  assert.deepEqual(legacy.json.seasons[0].claimed, [1]);
+
+  const badSeason = await api('POST', '/api/pass/claim', {
+    token: user.token,
+    body: { seasonId: 'S2099', level: 1 },
+  });
+  assert.equal(badSeason.status, 404);
+
+  const classic = await api('POST', '/api/pass/claim', {
+    token: user.token,
+    body: { level: 1 },
+  });
+  assert.equal(classic.status, 200, JSON.stringify(classic.json));
+  assert.deepEqual(classic.json.reward, { type: 'diamonds', amount: 30 });
+  assert.equal(classic.json.diamonds, 55); // 25 + 30
+
+  const classicDup = await api('POST', '/api/pass/claim', {
+    token: user.token,
+    body: { level: 1 },
+  });
+  assert.equal(classicDup.status, 409);
+
+  const classicBad = await api('POST', '/api/pass/claim', {
+    token: user.token,
+    body: { level: 99 },
+  });
+  assert.equal(classicBad.status, 404);
 });
 
-test('amigos: pedido, duplicado 409, aceitar, listar, excluir', async () => {
-  const req1 = await api(srv.base, 'POST', '/api/friends/request', { username: 'bob' }, alice.token);
-  assert.equal(req1.status, 201);
-  assert.equal(req1.json.friendship.status, 'pending');
-  const fid = req1.json.friendship.id;
-  const dup = await api(srv.base, 'POST', '/api/friends/request', { username: 'bob' }, alice.token);
-  assert.equal(dup.status, 409);
-  const self = await api(srv.base, 'POST', '/api/friends/request', { username: 'alice' }, alice.token);
-  assert.equal(self.status, 400);
-  const ghost = await api(srv.base, 'POST', '/api/friends/request', { username: 'ninguem' }, alice.token);
-  assert.equal(ghost.status, 404);
-  const accept = await api(srv.base, 'POST', `/api/friends/${fid}/accept`, undefined, bob.token);
-  assert.equal(accept.status, 200);
-  assert.equal(accept.json.friendship.status, 'accepted');
-  const list = await api(srv.base, 'GET', '/api/friends', undefined, alice.token);
-  assert.ok(list.json.friends.some((f) => f.friend.username === 'bob' && f.status === 'accepted'));
-  const del = await api(srv.base, 'DELETE', `/api/friends/${fid}`, undefined, alice.token);
-  assert.equal(del.status, 200);
-  const list2 = await api(srv.base, 'GET', '/api/friends', undefined, alice.token);
-  assert.equal(list2.json.friends.length, 0);
-});
-
-test('partidas HTTP: criar, ler, listar; ranking; histórico vazio', async () => {
-  const bad = await api(srv.base, 'POST', '/api/matches/create', { mode: 'x' }, alice.token);
-  assert.equal(bad.status, 400);
-  const created = await api(srv.base, 'POST', '/api/matches/create', { mode: 'solo' }, alice.token);
-  assert.equal(created.status, 201);
-  assert.equal(created.json.status, 'lobby');
-  matchId = created.json.matchId;
-  const one = await api(srv.base, 'GET', `/api/matches/${matchId}`, undefined, alice.token);
-  assert.equal(one.status, 200);
-  assert.equal(one.json.match.mode, 'solo');
-  const mine = await api(srv.base, 'GET', '/api/matches', undefined, alice.token);
-  assert.ok(mine.json.matches.some((m) => String(m.id) === String(matchId)));
-  const rank = await api(srv.base, 'GET', '/api/ranking?limit=50');
-  assert.equal(rank.status, 200);
-  assert.ok(rank.json.ranking.length >= 2);
-  assert.equal(rank.json.ranking[0].rank, 1);
-  const hist = await api(srv.base, 'GET', '/api/player/history', undefined, alice.token);
-  assert.deepEqual(hist.json.history, []);
-});
-
-test('admin: equipe, permissões por cargo e banimento', async () => {
-  // Proprietário cria administrador.
-  const mkAdmin = await api(srv.base, 'POST', '/api/admin/staff', { username: 'admin1', password: 'senha1234', role: 'administrador' }, ownerToken);
-  assert.equal(mkAdmin.status, 201);
-  const adminLogin = await api(srv.base, 'POST', '/api/auth/login', { username: 'admin1', password: 'senha1234' });
-  adminToken = adminLogin.json.token;
-  // Administrador cria moderador, mas NÃO outro administrador.
-  const mkMod = await api(srv.base, 'POST', '/api/admin/staff', { username: 'mod1', password: 'senha1234', role: 'moderador' }, adminToken);
-  assert.equal(mkMod.status, 201);
-  const mkAdmin2 = await api(srv.base, 'POST', '/api/admin/staff', { username: 'admin2', password: 'senha1234', role: 'administrador' }, adminToken);
-  assert.equal(mkAdmin2.status, 403);
-  const modLogin = await api(srv.base, 'POST', '/api/auth/login', { username: 'mod1', password: 'senha1234' });
-  modToken = modLogin.json.token;
-  // Suporte: só leitura.
-  const mkSup = await api(srv.base, 'POST', '/api/admin/staff', { username: 'sup1', password: 'senha1234', role: 'suporte' }, ownerToken);
-  assert.equal(mkSup.status, 201);
-  const supLogin = await api(srv.base, 'POST', '/api/auth/login', { username: 'sup1', password: 'senha1234' });
-  supToken = supLogin.json.token;
-  const supRead = await api(srv.base, 'GET', '/api/admin/players', undefined, supToken);
-  assert.equal(supRead.status, 200);
-  const supBan = await api(srv.base, 'POST', `/api/admin/players/${alice.player.id}/ban`, { reason: 'x' }, supToken);
-  assert.equal(supBan.status, 403);
-  const supDiamonds = await api(srv.base, 'POST', `/api/admin/players/${alice.player.id}/diamonds`, { delta: 1 }, supToken);
-  assert.equal(supDiamonds.status, 403);
-  // Remover conta de equipe: proprietário remove o suporte; remover o próprio dono é proibido.
-  const rmSup = await api(srv.base, 'DELETE', `/api/admin/staff/${supLogin.json.player.id}`, undefined, ownerToken);
-  assert.equal(rmSup.status, 200);
-  const staffList = await api(srv.base, 'GET', '/api/admin/staff', undefined, ownerToken);
-  const ownerEntry = staffList.json.staff.find((s) => s.role === 'proprietario');
-  const rmOwner = await api(srv.base, 'DELETE', `/api/admin/staff/${ownerEntry.id}`, undefined, ownerToken);
-  assert.equal(rmOwner.status, 403);
-  // Jogador comum não entra no admin.
-  const playerAdmin = await api(srv.base, 'GET', '/api/admin/players', undefined, alice.token);
-  assert.equal(playerAdmin.status, 403);
-  // Moderador bane e desbane; login de banido dá 403.
-  const ban = await api(srv.base, 'POST', `/api/admin/players/${alice.player.id}/ban`, { reason: 'teste de ban' }, modToken);
-  assert.equal(ban.status, 200);
-  const bannedLogin = await api(srv.base, 'POST', '/api/auth/login', { username: 'alice', password: 'senha1234' });
-  assert.equal(bannedLogin.status, 403);
-  assert.equal(bannedLogin.json.error, 'banned');
-  const unban = await api(srv.base, 'POST', `/api/admin/players/${alice.player.id}/unban`, undefined, modToken);
-  assert.equal(unban.status, 200);
-  const loginAgain = await api(srv.base, 'POST', '/api/auth/login', { username: 'alice', password: 'senha1234' });
-  assert.equal(loginAgain.status, 200);
-  alice.token = loginAgain.json.token;
-});
-
-test('admin: rank, verificado, grant-item, criar item, avisos, manutenção', async () => {
-  const rank = await api(srv.base, 'POST', `/api/admin/players/${alice.player.id}/rank`, { rankPoints: 1500 }, adminToken);
-  assert.equal(rank.status, 200);
-  assert.equal(rank.json.player.rankTier, 'Diamante III');
-  const ver = await api(srv.base, 'POST', `/api/admin/players/${alice.player.id}/verified`, { verified: true }, adminToken);
-  assert.equal(ver.status, 200);
-  assert.equal(ver.json.verified, true);
-  const grantItem = await api(srv.base, 'POST', `/api/admin/players/${alice.player.id}/grant-item`, { itemId: 'arma-ak' }, adminToken);
-  assert.equal(grantItem.status, 200);
-  const inv = await api(srv.base, 'GET', '/api/player/inventory', undefined, alice.token);
-  assert.ok(inv.json.inventory.some((i) => i.id === 'arma-ak'));
-  const newItem = await api(srv.base, 'POST', '/api/admin/items', { id: 'skin-teste', name: 'Skin Teste', type: 'skin', price: 10, rarity: 'Comum' }, adminToken);
-  assert.equal(newItem.status, 200);
-  const shop = await api(srv.base, 'GET', '/api/shop', undefined, alice.token);
-  assert.ok(shop.json.items.some((i) => i.id === 'skin-teste'));
-  const notice = await api(srv.base, 'POST', '/api/admin/announcements', { message: 'Aviso de teste do servidor' }, modToken);
-  assert.equal(notice.status, 201);
-  const status = await api(srv.base, 'GET', '/api/status');
-  assert.ok(status.json.announcements.some((a) => a.message === 'Aviso de teste do servidor'));
-  // Manutenção bloqueia jogador, mas não a equipe.
-  const on = await api(srv.base, 'POST', '/api/admin/maintenance', { enabled: true, message: 'em obras' }, adminToken);
-  assert.equal(on.status, 200);
-  const stOn = await api(srv.base, 'GET', '/api/status');
-  assert.equal(stOn.json.maintenance, true);
-  const blocked = await api(srv.base, 'GET', '/api/player/profile', undefined, alice.token);
-  assert.equal(blocked.status, 503);
-  const off = await api(srv.base, 'POST', '/api/admin/maintenance', { enabled: false, message: '' }, adminToken);
-  assert.equal(off.status, 200);
-  const unblocked = await api(srv.base, 'GET', '/api/player/profile', undefined, alice.token);
-  assert.equal(unblocked.status, 200);
-});
-
-test('admin: auditoria, backup (só proprietário) e lista de partidas', async () => {
-  const audit = await api(srv.base, 'GET', '/api/admin/audit?limit=100', undefined, ownerToken);
-  assert.equal(audit.status, 200);
-  const actions = audit.json.audit.map((a) => a.action);
-  for (const expected of ['shop_buy', 'diamonds_grant', 'ban', 'unban', 'rank_set', 'verified_grant', 'grant_item', 'announcement_create', 'maintenance_on', 'staff_remove']) {
-    assert.ok(actions.includes(expected), `auditoria sem a ação ${expected}`);
+test('ranking e perfil', async () => {
+  const r = await api('GET', '/api/ranking?limit=50');
+  assert.equal(r.status, 200);
+  assert.ok(Array.isArray(r.json.ranking));
+  assert.ok(r.json.ranking.length >= 3);
+  assert.ok(r.json.ranking.some((u) => u.username === 'jogador1'));
+  for (let i = 1; i < r.json.ranking.length; i += 1) {
+    assert.ok(r.json.ranking[i - 1].rankPoints >= r.json.ranking[i].rankPoints);
   }
-  const staff = await api(srv.base, 'GET', '/api/admin/staff', undefined, ownerToken);
-  assert.ok(staff.json.staff.length >= 3);
-  const matches = await api(srv.base, 'GET', '/api/admin/matches', undefined, modToken);
-  assert.equal(matches.status, 200);
-  assert.ok(matches.json.matches.some((m) => String(m.id) === String(matchId)));
-  const backupAdmin = await api(srv.base, 'GET', '/api/admin/backup', undefined, adminToken);
-  assert.equal(backupAdmin.status, 403);
-  const backup = await fetch(`${srv.base}/api/admin/backup`, { headers: { authorization: `Bearer ${ownerToken}` } });
-  assert.equal(backup.status, 200);
-  const buf = Buffer.from(await backup.arrayBuffer());
-  assert.ok(buf.length > 1000, 'backup vazio demais');
-  assert.equal(buf.slice(0, 6).toString(), 'SQLite');
+
+  const profile = await api('GET', '/api/player/profile', { token: jogador1.token });
+  assert.equal(profile.status, 200);
+  assert.equal(profile.json.username, 'jogador1');
+  assert.equal(profile.json.rankTier, 'Bronze');
+  assert.equal(profile.json.xpToNext, 100);
+});
+
+test('amigos: pedido, aceitar, duplicado 409, remover', async () => {
+  const a = await register('amigoA');
+  const b = await register('amigoB');
+
+  const self = await api('POST', '/api/friends/request', { token: a.token, body: { username: 'amigoA' } });
+  assert.equal(self.status, 400);
+
+  const ghost = await api('POST', '/api/friends/request', { token: a.token, body: { username: 'fantasma' } });
+  assert.equal(ghost.status, 404);
+
+  const req = await api('POST', '/api/friends/request', { token: a.token, body: { username: 'amigoB' } });
+  assert.equal(req.status, 200);
+
+  const accept = await api('POST', `/api/friends/${a.user.id}/accept`, { token: b.token });
+  assert.equal(accept.status, 200);
+
+  const listA = await api('GET', '/api/friends', { token: a.token });
+  assert.equal(listA.status, 200);
+  assert.equal(listA.json.friends.length, 1);
+  assert.equal(listA.json.friends[0].username, 'amigoB');
+  assert.equal(listA.json.friends[0].status, 'accepted');
+
+  const dup = await api('POST', '/api/friends/request', { token: a.token, body: { username: 'amigoB' } });
+  assert.equal(dup.status, 409);
+
+  const del = await api('DELETE', `/api/friends/${b.user.id}`, { token: a.token });
+  assert.equal(del.status, 200);
+
+  const empty = await api('GET', '/api/friends', { token: a.token });
+  assert.deepEqual(empty.json.friends, []);
+});
+
+test('staff: criar sem permissão 403, remover suporte 200, remover proprietário 403, remover a si mesmo 403', async () => {
+  const noPerm = await api('POST', '/api/admin/staff', {
+    token: jogador1.token,
+    body: { username: 'suporteX', password: 'senha1234', role: 'suporte' },
+  });
+  assert.equal(noPerm.status, 403);
+
+  const created = await api('POST', '/api/admin/staff', {
+    token: owner.token,
+    body: { username: 'suporte1', password: 'senha1234', role: 'suporte' },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  assert.equal(created.json.user.role, 'suporte');
+
+  const delOther = await api('DELETE', `/api/admin/staff/${created.json.user.id}`, { token: owner.token });
+  assert.equal(delOther.status, 200);
+
+  const delOwner = await api('DELETE', `/api/admin/staff/${owner.user.id}`, { token: owner.token });
+  assert.equal(delOwner.status, 403);
+
+  const delSelf = await api('DELETE', `/api/admin/staff/${owner.user.id}`, { token: owner.token });
+  assert.equal(delSelf.status, 403);
+
+  const delMissing = await api('DELETE', '/api/admin/staff/99999', { token: owner.token });
+  assert.equal(delMissing.status, 404);
+});
+
+test('manutenção: login jogador 503, staff loga', async () => {
+  const mod = await api('POST', '/api/admin/staff', {
+    token: owner.token,
+    body: { username: 'mod1', password: 'senha1234', role: 'moderador' },
+  });
+  assert.equal(mod.status, 201);
+
+  try {
+    const on = await api('POST', '/api/admin/maintenance', { token: owner.token, body: { enabled: true } });
+    assert.equal(on.status, 200);
+    assert.equal(on.json.maintenance, true);
+
+    const regBlocked = await api('POST', '/api/auth/register', {
+      body: { username: 'bloqueado', displayName: 'bloqueado', password: 'senha1234' },
+    });
+    assert.equal(regBlocked.status, 503);
+
+    const playerLogin = await login('jogador1');
+    assert.equal(playerLogin.status, 503);
+    assert.equal(playerLogin.json.error, 'maintenance');
+
+    const staffLogin = await login('mod1');
+    assert.equal(staffLogin.status, 200);
+  } finally {
+    const off = await api('POST', '/api/admin/maintenance', { token: owner.token, body: { enabled: false } });
+    assert.equal(off.status, 200);
+    assert.equal(off.json.maintenance, false);
+  }
+
+  const playerLogin = await login('jogador1');
+  assert.equal(playerLogin.status, 200);
+
+  const delMod = await api('DELETE', `/api/admin/staff/${mod.json.user.id}`, { token: owner.token });
+  assert.equal(delMod.status, 200);
+});
+
+test('admin: ban/unban/verify/diamonds negativo/auditoria/backup', async () => {
+  const target = await register('alvo1');
+  const ban = await api('POST', `/api/admin/users/${target.user.id}/ban`, {
+    token: owner.token,
+    body: { reason: 'teste' },
+  });
+  assert.equal(ban.status, 200);
+  assert.equal(ban.json.user.banned, true);
+
+  const bannedLogin = await login('alvo1');
+  assert.equal(bannedLogin.status, 403);
+
+  const unban = await api('POST', `/api/admin/users/${target.user.id}/unban`, { token: owner.token, body: {} });
+  assert.equal(unban.status, 200);
+  assert.equal(unban.json.user.banned, false);
+
+  const verify = await api('POST', `/api/admin/users/${target.user.id}/verify`, {
+    token: owner.token,
+    body: { verified: true },
+  });
+  assert.equal(verify.status, 200);
+  assert.equal(verify.json.user.verified, true);
+
+  const neg = await api('POST', `/api/admin/users/${target.user.id}/diamonds`, {
+    token: owner.token,
+    body: { amount: -50 },
+  });
+  assert.equal(neg.status, 200);
+  assert.equal(neg.json.user.diamonds, 0); // não deixa negativo
+
+  const auditRes = await api('GET', '/api/admin/audit', { token: owner.token });
+  assert.equal(auditRes.status, 200);
+  assert.ok(auditRes.json.audit.length > 0);
+  assert.ok(auditRes.json.audit.some((a) => a.action === 'ban'));
+
+  const backup = await api('POST', '/api/admin/backup', { token: owner.token, body: {} });
+  assert.equal(backup.status, 200, JSON.stringify(backup.json));
+  assert.ok(backup.json.file.startsWith('backup-'));
+
+  const backups = await api('GET', '/api/admin/backups', { token: owner.token });
+  assert.equal(backups.status, 200);
+  assert.ok(backups.json.backups.includes(backup.json.file));
+
+  const auditForbidden = await api('GET', '/api/admin/audit', { token: jogador1.token });
+  assert.equal(auditForbidden.status, 403);
+});
+
+test('partida: fim por eliminação, recompensas da vitória persistidas', async () => {
+  const user = await register('campeao');
+  const created = await api('POST', '/api/matches/create', { token: user.token, body: { mode: 'solo' } });
+  assert.equal(created.status, 201);
+  const matchId = created.json.matchId;
+
+  // WS falso: só precisa de send() + readyState para o manager.
+  const received = [];
+  const fakeWs = {
+    readyState: 1,
+    send: (s) => {
+      try {
+        received.push(JSON.parse(s.toString()));
+      } catch {
+        // ignora
+      }
+    },
+  };
+  const match = manager.joinMatch(matchId, { id: user.user.id, username: user.user.username }, fakeWs);
+  assert.equal(match.players.size, 50);
+
+  // O humano elimina os 49 bots com dano direto (validação de tiro já é
+  // coberta pelo caminho handleShoot; aqui força o fim da partida).
+  const human = match.players.get(`user-${user.user.id}`);
+  for (const p of [...match.players.values()]) {
+    if (p.isBot && p.alive) manager.applyDamage(match, p, 500, human);
+  }
+  assert.equal(match.ended, true);
+
+  const ended = received.find((m) => m.type === 'match_ended');
+  assert.ok(ended, 'match_ended não recebido');
+  assert.equal(ended.placement, 1);
+  assert.equal(ended.kills, 49);
+  assert.equal(ended.xp, 50 + 49 * 25 + 200); // participação + kills + vitória
+  assert.equal(ended.diamonds, 49 * 5 + 50);
+  assert.equal(ended.rankPoints, 49 * 3 + 30 + 10); // kills + vitória + top 10
+
+  const profile = await api('GET', '/api/player/profile', { token: user.token });
+  assert.equal(profile.json.xp, 1475);
+  assert.equal(profile.json.level, 5); // 1000 XP = nível 5
+  assert.equal(profile.json.diamonds, 295);
+  assert.equal(profile.json.rankPoints, 187);
+  assert.equal(profile.json.kills, 49);
+  assert.equal(profile.json.wins, 1);
+  assert.equal(profile.json.matches, 1);
+
+  const detail = await api('GET', `/api/matches/${matchId}`, { token: user.token });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.json.status, 'ended');
+  assert.equal(detail.json.winnerId, user.user.id);
+  assert.equal(detail.json.players.length, 1);
+  assert.equal(detail.json.players[0].placement, 1);
+
+  const history = await api('GET', '/api/player/history', { token: user.token });
+  assert.equal(history.json.history.length, 1);
+  assert.equal(history.json.history[0].placement, 1);
+});
+
+test('websocket: conectar, join, match_state chega; teletransporte rejeitado', async () => {
+  const user = await register('guerreiro');
+  const created = await api('POST', '/api/matches/create', { token: user.token, body: { mode: 'solo' } });
+  assert.equal(created.status, 201);
+  const matchId = created.json.matchId;
+
+  const ws = new WebSocket(`${base.replace('http', 'ws')}/ws?token=${user.token}`);
+  // Coleta mensagens desde a construção: o servidor envia "connected"
+  // imediatamente, possivelmente antes do evento "open" do cliente.
+  const received = [];
+  ws.on('message', (d) => {
+    try {
+      received.push(JSON.parse(d.toString()));
+    } catch {
+      // ignora frames não-JSON
+    }
+  });
+  const waitForBuffered = (predicate, timeoutMs = 10000) =>
+    new Promise((resolve, reject) => {
+      const start = Date.now();
+      const check = () => {
+        const found = received.find(predicate);
+        if (found) return resolve(found);
+        if (Date.now() - start > timeoutMs) return reject(new Error('timeout aguardando mensagem WS'));
+        return setTimeout(check, 25);
+      };
+      check();
+    });
+  try {
+    await new Promise((resolve, reject) => {
+      ws.on('open', resolve);
+      ws.on('error', reject);
+    });
+    const connected = await waitForBuffered((m) => m.type === 'connected');
+    assert.equal(connected.userId, user.user.id);
+    assert.equal(connected.username, 'guerreiro');
+
+    ws.send(JSON.stringify({ type: 'join', matchId }));
+    const state = await waitForBuffered((m) => m.type === 'match_state');
+    assert.equal(state.players.length, 50); // 1 humano + 49 bots
+    assert.equal(state.vehicles.length, 3);
+    assert.ok(['waiting', 'plane', 'falling', 'playing'].includes(state.phase));
+    assert.ok(state.players.some((p) => p.username === 'guerreiro'));
+    assert.ok(state.players.some((p) => p.username === 'Bot-1'));
+    assert.equal(typeof state.zone.radius, 'number');
+
+    // Teletransporte: spawn é dentro de ±250m; pular para 9999m deve ser rejeitado.
+    ws.send(JSON.stringify({ type: 'move', x: 9999, y: 0, z: 9999, rotY: 0 }));
+    const tpErr = await waitForBuffered((m) => m.type === 'error' && m.code === 'teleport_rejected');
+    assert.equal(tpErr.code, 'teleport_rejected');
+
+    const list = await api('GET', '/api/matches', { token: user.token });
+    assert.equal(list.status, 200);
+    assert.ok(list.json.matches.some((m) => m.id === matchId));
+
+    const history = await api('GET', '/api/player/history', { token: user.token });
+    assert.equal(history.status, 200);
+    assert.deepEqual(history.json.history, []);
+  } finally {
+    ws.close();
+  }
 });

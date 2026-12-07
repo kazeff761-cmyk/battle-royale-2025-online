@@ -3,32 +3,51 @@
 --- !u!129 &1
 PlayerSettings:
   m_ObjectHideFlags: 0
-  serializedVersion: 21
-  productGUID: 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d
-  companyName: BattleRoyale2025
-  productName: BATTLE ROYALE 2025
+  serializedVersion: 22
+  productGUID: f9e3e2bc49844f5aabddfca400593c0d
+  AndroidBundleVersionCode: 1
+  AndroidMinSdkVersion: 24
+  AndroidTargetSdkVersion: 33
+  AndroidTargetDevice: 2
+  applicationIdentifier:
+    Android: com.battleroyale2025.ff25
+    Standalone: com.battleroyale2025.ff25
+    iOS: com.battleroyale2025.ff25
+  buildNumber:
+    Android: 1
+    Standalone: 1.0.0
+    iOS: 1.0
+  companyName: FF25
+  productName: FF 25
   defaultScreenOrientation: 3
-  defaultIsFullScreen: 1
   defaultScreenWidth: 1920
   defaultScreenHeight: 1080
   runInBackground: 1
-  bundleVersion: 0.1.0
-  preloadedAssets: []
   usePlayerLog: 1
   resizableWindow: 1
-  gpuSkinning: 1
-  supportedAspectRatios:
-    _16_9: 1
-    _16_10: 1
-    _4_3: 1
-  m_SplashScreenBackgroundColor: {r: 0.05, g: 0.05, b: 0.07, a: 1}
-  m_ShowUnitySplashScreen: 1
-  android:
-    targetSdkVersion: 34
-    minSdkVersion: 24
+  fullScreenMode: 3
+  defaultIsFullScreen: 1
+  defaultIsNativeResolution: 1
+  macRetinaSupport: 1
+  androidSupportedAspectRatio: 2
+  androidMaxAspectRatio: 2.1
   scriptingBackend:
     Android: 1
-    Standalone: 1
   apiCompatibilityLevelPerPlatform:
     Android: 2
     Standalone: 2
+  activeInputHandler: 1
+  colorSpace: 0
+  mobileMTRendering: 0
+  m_BuildTargetIcons: []
+  m_BuildTargetBatching: []
+  m_BuildTargetGraphicsAPIs:
+  - m_BuildTarget: Android
+    m_APIs: 0300000000000000
+    m_APIsArray:
+    - 3
+  m_BuildTargetVRSettings: []
+  bakeCollisionMeshes: 0
+  spriteBatchSize: 1024
+  gcIncremental: 1
+  useHDRDisplay: 0

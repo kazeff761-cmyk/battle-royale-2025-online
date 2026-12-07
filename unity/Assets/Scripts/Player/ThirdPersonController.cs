@@ -1,125 +1,138 @@
+// ThirdPersonController — movimento em terceira pessoa.
+// Le as setas do HUD (moveInput) ou WASD/teclado. Envia a posicao ao
+// servidor (throttle 0.15s). Queda do aviao e paraquedas inclusos.
 using UnityEngine;
 
-/// <summary>
-/// BATTLE ROYALE 2025 — movimentação em terceira pessoa.
-/// Requer um CharacterController no mesmo GameObject.
-/// Controles PC: WASD mover, Shift correr, Espaço pular, C agachar.
-/// No celular, o movimento vem do MobileControls / TouchJoystick.
-/// </summary>
-[RequireComponent(typeof(CharacterController))]
 public class ThirdPersonController : MonoBehaviour
 {
-    [Header("Movimento")]
-    public float walkSpeed = 6f;
-    public float runSpeed = 10f;
-    public float crouchSpeed = 3f;
-    public float jumpHeight = 1.6f;
+    public float moveSpeed = 6f;
+    public float jumpForce = 8f;
     public float gravity = -20f;
-    public float turnSmoothTime = 0.1f;
+    public Vector2 moveInput;
+    public CameraController cameraController;
+    public MatchManager match;
+    public Transform planeTransform;
 
-    [Header("Agachar")]
-    public float standingHeight = 1.8f;
-    public float crouchHeight = 1.1f;
+    public bool IsFalling { get; private set; }
+    public bool IsGrounded { get; private set; }
+    public bool RidePlane { get; private set; }
 
-    [Header("Referências")]
-    public Transform cameraTransform;
+    float verticalVelocity;
+    float sendTimer;
+    const float SendInterval = 0.15f;
 
-    private CharacterController controller;
-    private Vector3 velocity;
-    private float turnSmoothVelocity;
-    private bool isCrouching;
-
-    // Entrada vinda do celular (joystick). 0,0 no PC.
-    public Vector2 mobileMoveInput;
-
-    public bool IsRunning { get; private set; }
-    public bool IsCrouching => isCrouching;
-    public bool IsGrounded => controller.isGrounded;
-
-    private void Awake()
+    void Update()
     {
-        controller = GetComponent<CharacterController>();
-        if (cameraTransform == null && Camera.main != null)
+        if (RidePlane)
         {
-            cameraTransform = Camera.main.transform;
-        }
-    }
-
-    private void Update()
-    {
-        // --- Entrada (teclado ou joystick do celular) ---
-        float horizontal = Input.GetAxisRaw("Horizontal");
-        float vertical = Input.GetAxisRaw("Vertical");
-
-        if (mobileMoveInput.sqrMagnitude > 0.01f)
-        {
-            horizontal = mobileMoveInput.x;
-            vertical = mobileMoveInput.y;
+            FollowPlane();
+            return;
         }
 
-        Vector3 direction = new Vector3(horizontal, 0f, vertical).normalized;
+        Vector2 input = moveInput;
+        if (input == Vector2.zero)
+            input = new Vector2(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"));
 
-        // --- Correr / agachar ---
-        bool wantRun = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-        bool wantCrouch = Input.GetKey(KeyCode.C);
+        float yaw = cameraController != null ? cameraController.Yaw : transform.eulerAngles.y;
+        Vector3 forward = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
+        Vector3 right = Quaternion.Euler(0f, yaw, 0f) * Vector3.right;
+        Vector3 move = (forward * input.y + right * input.x);
+        if (move.sqrMagnitude > 1f) move.Normalize();
 
-        // Agachar só no chão.
-        isCrouching = wantCrouch && controller.isGrounded;
-
-        float speed = walkSpeed;
-        if (isCrouching)
+        if (IsFalling)
         {
-            speed = crouchSpeed;
-        }
-        else if (wantRun && direction.magnitude > 0.1f)
-        {
-            speed = runSpeed;
-            IsRunning = true;
+            verticalVelocity += gravity * 0.35f * Time.deltaTime;
+            float fallSpeed = ParachuteOpen ? 4f : 14f;
+            verticalVelocity = Mathf.Max(verticalVelocity, -fallSpeed);
         }
         else
         {
-            IsRunning = false;
+            verticalVelocity += gravity * Time.deltaTime;
         }
 
-        // Altura do CharacterController ao agachar.
-        controller.height = isCrouching ? crouchHeight : standingHeight;
+        Vector3 pos = transform.position + move * moveSpeed * Time.deltaTime;
+        pos.y += verticalVelocity * Time.deltaTime;
 
-        // --- Rotação: virar o personagem para a direção do movimento,
-        // relativa à câmera (terceira pessoa) ---
-        if (direction.magnitude >= 0.1f)
+        float groundY = 1f;
+        if (pos.y <= groundY)
         {
-            float targetAngle = Mathf.Atan2(direction.x, direction.z) * Mathf.Rad2Deg
-                + cameraTransform.eulerAngles.y;
-            float angle = Mathf.SmoothDampAngle(
-                transform.eulerAngles.y, targetAngle, ref turnSmoothVelocity, turnSmoothTime);
-            transform.rotation = Quaternion.Euler(0f, angle, 0f);
-
-            Vector3 moveDir = Quaternion.Euler(0f, targetAngle, 0f) * Vector3.forward;
-            controller.Move(moveDir.normalized * speed * Time.deltaTime);
+            pos.y = groundY;
+            verticalVelocity = 0f;
+            IsGrounded = true;
+            if (IsFalling)
+            {
+                IsFalling = false;
+                if (match != null && match.CurrentPhase == MatchManager.Phase.Falling)
+                {
+                    // Aterrissou: a fase vira Playing no proximo match_state,
+                    // mas nao deixamos o jogador parado no ar.
+                }
+            }
         }
-
-        // --- Pulo e gravidade ---
-        if (controller.isGrounded && velocity.y < 0f)
+        else
         {
-            velocity.y = -2f;
+            IsGrounded = false;
         }
 
-        bool jumpPressed = Input.GetButtonDown("Jump");
-        if (jumpPressed && controller.isGrounded && !isCrouching)
+        // Limite do mapa 800x800.
+        pos.x = Mathf.Clamp(pos.x, -395f, 395f);
+        pos.z = Mathf.Clamp(pos.z, -395f, 395f);
+        transform.position = pos;
+
+        if (move.sqrMagnitude > 0.01f)
+            transform.rotation = Quaternion.LookRotation(move);
+
+        sendTimer += Time.deltaTime;
+        if (sendTimer >= SendInterval)
         {
-            velocity.y = Mathf.Sqrt(jumpHeight * -2f * gravity);
+            sendTimer = 0f;
+            if (match != null)
+                match.SendLocalMove(transform.position, transform.eulerAngles.y);
         }
-
-        velocity.y += gravity * Time.deltaTime;
-        controller.Move(velocity * Time.deltaTime);
     }
 
-    /// <summary>Chamado pelo botão de pulo do celular.</summary>
-    public void MobileJump()
+    public bool ParachuteOpen { get; private set; }
+
+    public void Jump()
     {
-        if (controller.isGrounded && !isCrouching)
-        {
-            velocity.y = Mathf.Sqrt(jumpHeight * -2f * gravity);
-        }
+        if (IsFalling || !IsGrounded) return;
+        verticalVelocity = jumpForce;
+        IsGrounded = false;
+    }
+
+    public void StartFalling()
+    {
+        RidePlane = false;
+        IsFalling = true;
+        ParachuteOpen = false;
+        verticalVelocity = 0f;
+    }
+
+    public void StartRidePlane()
+    {
+        RidePlane = true;
+        IsFalling = false;
+        transform.position = PlanePosition();
+    }
+
+    public void OpenParachute()
+    {
+        if (!IsFalling) return;
+        ParachuteOpen = true;
+        var para = GetComponent<ParachuteController>();
+        if (para != null) para.OpenParachute();
+    }
+
+    void FollowPlane()
+    {
+        if (planeTransform == null) { RidePlane = false; return; }
+        transform.position = PlanePosition();
+        transform.rotation = planeTransform.rotation;
+    }
+
+    Vector3 PlanePosition()
+    {
+        if (planeTransform == null) return transform.position;
+        return planeTransform.position + new Vector3(0f, -1f, 0f);
     }
 }

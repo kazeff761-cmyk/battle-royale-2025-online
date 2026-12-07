@@ -1,525 +1,360 @@
+// OnlineGameClient — WebSocket do servidor FF 25 (System.Net.WebSockets).
+// URL derivada do serverUrl: https -> wss, /ws?token=...
+// Recebe em thread de fundo e despacha na thread principal via fila
+// (nunca toca objetos Unity fora da main thread).
+// Reconnect NAO automatico: erro aparece na tela.
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Net.WebSockets;
 using System.Text;
-using NativeWebSocket;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 
-// ============================================================================
-// BATTLE ROYALE 2025 ONLINE — OnlineGameClient (plain WebSocket, NO Socket.IO)
-// Transport: NativeWebSocket (com.endel.nativewebsocket 1.1.5).
-// The backend speaks PLAIN WebSocket JSON at {serverUrl ws}/ws?token=JWT.
-// Do NOT add Socket.IO / Engine.IO here — the backend does not speak it.
-//
-// Wire protocol (JSON {type, ...}):
-//   Client -> server: join {matchId}, move {x,y,z,rotY}, shoot {targetId,weaponId},
-//                     loot {lootId}, drop {x,z}, enterVehicle {vehicleId},
-//                     exitVehicle, ping.
-//   Server -> client: match:joined, roster, plane {from,to}, zone {cx,cz,radius,phase},
-//                     loot:spawned, player:moved, player:shot, player:hit {targetId,hp},
-//                     player:died, match:ended {placement,xpEarned,rankPointsDelta},
-//                     announcement, error.
-//
-// Threading: NativeWebSocket delivers messages during DispatchMessageQueue()
-// (called from Update, i.e. the main thread). Incoming JSON is queued and
-// parsed in Update as an extra safety net, so every event fires on the
-// Unity main thread and handlers may touch GameObjects freely.
-// ============================================================================
-
-[Serializable]
-public class RosterPlayer
+public class RemotePlayerState
 {
     public string id;
-    public string name;
-    public bool isBot;
-    public bool alive;
-    public float x;
-    public float z;
-    public int hp;
-    public string Username => name;
-    public bool Bot => isBot;
-}
-
-[Serializable]
-public class MatchJoinedDto
-{
-    public int matchId;
-    public string mode;
-    public string status;
-    public string MatchIdString => matchId.ToString();
-}
-
-[Serializable]
-public class RosterDto
-{
-    public RosterPlayer[] players;
-}
-
-[Serializable]
-public class PlanePoint
-{
-    public float x;
-    public float z;
-}
-
-[Serializable]
-public class PlaneDto
-{
-    public PlanePoint from;
-    public PlanePoint to;
-    public Vector3 From3 => from != null ? new Vector3(from.x, 120f, from.z) : Vector3.zero;
-    public Vector3 To3 => to != null ? new Vector3(to.x, 120f, to.z) : Vector3.zero;
-}
-
-[Serializable]
-public class ZoneDto
-{
-    public float cx;
-    public float cz;
-    public float radius;
-    public int phase;
-    public int secondsToShrink;
-}
-
-[Serializable]
-public class LootItem
-{
-    public string lootId;
-    public string kind; // "weapon" | "armor" | "medkit" | "ammo"
-    public string weapon; // id da arma quando kind == "weapon" (ex.: "rifle")
-    public float x;
-    public float z;
-    public Vector3 Position => new Vector3(x, 0f, z);
-    public string WeaponId => weapon;
-}
-
-[Serializable]
-public class LootSpawnedDto
-{
-    public LootItem[] loot;
-}
-
-[Serializable]
-public class LootTakenDto
-{
-    public string lootId;
-    public string effect; // "weapon:rifle" | "medkit" | "armor" | "ammo"
-    public int hp;
-    public string weapon; // arma atual do jogador após pegar o loot
-}
-
-[Serializable]
-public class PlayerMovedDto
-{
-    public string id;
+    public string username;
     public float x;
     public float y;
     public float z;
-    public float rotY;
+    public float hp;
+    public bool alive;
+    public int teamId;
 }
 
-[Serializable]
-public class PlayerShotDto
+public class MatchStateDto
 {
-    public string shooterId;
-    public string targetId;
-    public string weaponId;
-    public bool hit;
+    public string phase;
+    public List<RemotePlayerState> players = new List<RemotePlayerState>();
+    public int alive;
+    public float zoneX;
+    public float zoneZ;
+    public float zoneRadius;
+    public List<Vector3> vehicles = new List<Vector3>();
 }
 
-[Serializable]
-public class PlayerHitDto
-{
-    public string targetId;
-    public int hp;
-    public int damage;
-    public int armor;
-}
-
-[Serializable]
-public class PlayerDiedDto
-{
-    public string id;
-    public string killerId;
-    public string weaponId;
-}
-
-[Serializable]
-public class MatchEndedDto
+public class MatchResultDto
 {
     public int placement;
-    public int xpEarned;
-    public int rankPointsDelta;
+    public int xp;
+    public int rankPoints;
+    public int diamonds;
     public int kills;
-    public int diamondsEarned;
-}
-
-[Serializable]
-public class ErrorDto
-{
-    public string error;
-    public string message;
-    public string Message => !string.IsNullOrEmpty(message) ? message : error;
 }
 
 public class OnlineGameClient : MonoBehaviour
 {
-    [Header("Backend")]
-    [Tooltip("Base HTTP(S) do backend. O endereço ws:// ou wss:// é derivado daqui. Ex.: https://seu-backend.onrender.com")]
-    public string serverUrl = "https://battle-royale-2025-online.onrender.com";
+    public string serverUrl = ApiClient.DefaultServerUrl;
+    public string Token { get; set; }
 
-    [Header("Rede")]
-    [Tooltip("Movimentos por segundo enviados ao servidor (limite 10/s).")]
-    public float moveSendRate = 10f;
-    [Tooltip("Tenta reconectar uma vez se a conexão cair sem ser um Disconnect() intencional.")]
-    public bool autoReconnectOnce = true;
+    public bool Connected { get; private set; }
+    public string LastError { get; private set; }
+    public string MatchId { get; private set; }
 
-    // --- Events (all fired on the main thread) ---------------------------------
-    public event Action OnConnected;
-    public event Action<string> OnDisconnected;      // reason
-    public event Action<MatchJoinedDto> OnJoined;
-    public event Action<RosterDto> OnRoster;
-    public event Action<PlaneDto> OnPlane;
-    public event Action<ZoneDto> OnZone;
-    public event Action<LootSpawnedDto> OnLootSpawned;
-    public event Action<LootTakenDto> OnLootTaken;
-    public event Action<PlayerMovedDto> OnPlayerMoved;
-    public event Action<PlayerShotDto> OnPlayerShot;
-    public event Action<PlayerHitDto> OnPlayerHit;
-    public event Action<PlayerDiedDto> OnPlayerDied;
-    public event Action<MatchEndedDto> OnMatchEnded;
-    public event Action<string> OnAnnouncement;
-    public event Action<string> OnError;
-    public event Action<string> OnStatusChanged;     // human-readable status line
+    public event Action OnConnectedEvent;
+    public event Action<MatchStateDto> OnMatchState;
+    public event Action<RemotePlayerState> OnPlayerJoined;
+    public event Action<string> OnPlayerLeft;
+    public event Action<string, string> OnPlayerDied;
+    public event Action<float, float, float> OnZoneUpdate;
+    public event Action<MatchResultDto> OnMatchEnded;
+    public event Action<string> OnErrorEvent;
 
-    public bool IsConnected => websocket != null && websocket.State == WebSocketState.Open;
-    public bool IsConnecting { get; private set; }
-    public string CurrentMatchId { get; private set; }
-    public string LocalPlayerId { get; private set; }
+    ClientWebSocket ws;
+    CancellationTokenSource cts;
+    readonly ConcurrentQueue<string> incoming = new ConcurrentQueue<string>();
+    bool disconnecting;
 
-    private WebSocket websocket;
-    private string token;
-    private string pendingMatchId;
-    private bool intentionalDisconnect;
-    private bool reconnectAttempted;
-    private bool wasOpen; // true between OnOpen and OnClose (State is already Closed inside OnClose)
-    private float reconnectAtTime = -1f;
-    private float lastMoveSendTime;
-    private readonly Queue<string> incomingQueue = new Queue<string>();
-
-    private void Update()
+    public string WsUrl
     {
-        if (websocket != null)
+        get
         {
-            websocket.DispatchMessageQueue();
-        }
-
-        // Drain the incoming queue on the main thread.
-        while (true)
-        {
-            string message;
-            lock (incomingQueue)
-            {
-                if (incomingQueue.Count == 0) break;
-                message = incomingQueue.Dequeue();
-            }
-            HandleMessage(message);
-        }
-
-        // Single auto-reconnect, 2s after an unexpected close.
-        if (reconnectAtTime > 0f && Time.time >= reconnectAtTime)
-        {
-            reconnectAtTime = -1f;
-            if (!intentionalDisconnect && !string.IsNullOrEmpty(token))
-            {
-                OnStatusChanged?.Invoke("Reconectando ao servidor...");
-                Connect(token);
-            }
+            string baseUrl = (serverUrl ?? ApiClient.DefaultServerUrl).TrimEnd('/');
+            string wsBase = baseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                ? "wss://" + baseUrl.Substring("https://".Length)
+                : baseUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                    ? "ws://" + baseUrl.Substring("http://".Length)
+                    : baseUrl;
+            return wsBase + "/ws?token=" + Uri.EscapeDataString(Token ?? "");
         }
     }
 
-    private void OnDestroy()
+    void Update()
     {
-        Disconnect();
+        string msg;
+        while (incoming.TryDequeue(out msg))
+            Dispatch(msg);
     }
 
-    // --- Connection ------------------------------------------------------------
-
-    /// <summary>Connects to {ws}/ws?token=JWT. Token comes from ApiClient after login.</summary>
-    public void Connect(string jwtToken)
+    public async void Connect(string matchId)
     {
-        if (IsConnecting || IsConnected)
+        MatchId = matchId;
+        LastError = null;
+        disconnecting = false;
+        await ConnectAsync();
+    }
+
+    async Task ConnectAsync()
+    {
+        DisconnectInternal();
+        cts = new CancellationTokenSource();
+        ws = new ClientWebSocket();
+        try
         {
+            await ws.ConnectAsync(new Uri(WsUrl), cts.Token);
+        }
+        catch (Exception e)
+        {
+            LastError = "Não foi possível conectar ao servidor. Tente de novo.";
+            Debug.LogWarning("[FF25] WS connect falhou: " + e.Message);
+            // Via fila: o despacho acontece na main thread (Update).
+            incoming.Enqueue("__error__:" + LastError);
             return;
         }
-
-        if (string.IsNullOrEmpty(jwtToken))
-        {
-            OnError?.Invoke("Faça login para conectar.");
-            return;
-        }
-
-        token = jwtToken;
-        intentionalDisconnect = false;
-        IsConnecting = true;
-
-        string wsBase = DeriveWsUrl(serverUrl);
-        string url = wsBase + "/ws?token=" + Uri.EscapeDataString(jwtToken);
-
-        websocket = new WebSocket(url);
-
-        websocket.OnOpen += () =>
-        {
-            IsConnecting = false;
-            wasOpen = true;
-            reconnectAttempted = false;
-            OnStatusChanged?.Invoke("Conectado ao servidor.");
-            OnConnected?.Invoke();
-            // Re-join the match we were in, if any (auto-reconnect path).
-            if (!string.IsNullOrEmpty(pendingMatchId))
-            {
-                JoinMatch(pendingMatchId);
-            }
-        };
-
-        websocket.OnMessage += (byte[] data) =>
-        {
-            string text = Encoding.UTF8.GetString(data);
-            lock (incomingQueue)
-            {
-                incomingQueue.Enqueue(text);
-            }
-        };
-
-        websocket.OnError += (string errorMessage) =>
-        {
-            IsConnecting = false;
-            OnStatusChanged?.Invoke("Erro de rede: " + errorMessage);
-            OnError?.Invoke("Erro de rede: " + errorMessage);
-        };
-
-        websocket.OnClose += (WebSocketCloseCode code) =>
-        {
-            // NOTE: websocket.State is already Closed here, so IsConnected is
-            // false — use the wasOpen flag captured at OnOpen instead.
-            bool wasConnected = wasOpen;
-            wasOpen = false;
-            IsConnecting = false;
-            websocket = null;
-            OnStatusChanged?.Invoke("Desconectado (" + code + ").");
-            OnDisconnected?.Invoke(code.ToString());
-            if (!intentionalDisconnect && wasConnected && autoReconnectOnce && !reconnectAttempted)
-            {
-                reconnectAttempted = true;
-                reconnectAtTime = Time.time + 2f;
-            }
-        };
-
-        // Fire-and-forget: completion is reported through OnOpen / OnError.
-        _ = websocket.Connect();
+        Connected = true;
+        incoming.Enqueue("__connected__");
+        _ = ReceiveLoopAsync();
     }
 
-    /// <summary>Closes the connection intentionally (no auto-reconnect).</summary>
+    async Task ReceiveLoopAsync()
+    {
+        var buffer = new byte[16384];
+        try
+        {
+            while (ws != null && ws.State == WebSocketState.Open && !cts.IsCancellationRequested)
+            {
+                var sb = new StringBuilder();
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), cts.Token);
+                    if (result.MessageType == WebSocketMessageType.Close) break;
+                    sb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                } while (!result.EndOfMessage);
+                if (result.MessageType == WebSocketMessageType.Close) break;
+                if (sb.Length > 0) incoming.Enqueue(sb.ToString());
+            }
+        }
+        catch (Exception e)
+        {
+            if (!disconnecting)
+            {
+                LastError = "Conexão com o servidor perdida.";
+                Debug.LogWarning("[FF25] WS receive falhou: " + e.Message);
+                // Via fila: o despacho acontece na main thread (Update).
+                incoming.Enqueue("__error__:" + LastError);
+            }
+        }
+        finally
+        {
+            Connected = false;
+        }
+    }
+
     public void Disconnect()
     {
-        intentionalDisconnect = true;
-        wasOpen = false;
-        reconnectAtTime = -1f;
-        pendingMatchId = null;
-        CurrentMatchId = null;
-        if (websocket != null)
+        disconnecting = true;
+        DisconnectInternal();
+        Connected = false;
+        MatchId = null;
+    }
+
+    void DisconnectInternal()
+    {
+        try { if (cts != null) cts.Cancel(); } catch { }
+        try
         {
-            _ = websocket.Close();
-            websocket = null;
+            if (ws != null && (ws.State == WebSocketState.Open || ws.State == WebSocketState.CloseReceived))
+                ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None).Wait(500);
         }
-        IsConnecting = false;
+        catch { }
+        try { if (ws != null) ws.Dispose(); } catch { }
+        ws = null;
+        if (cts != null) { cts.Dispose(); cts = null; }
     }
 
-    public void SetServerUrl(string url)
+    void OnDestroy()
     {
-        serverUrl = url;
+        disconnecting = true;
+        DisconnectInternal();
     }
 
-    public void SetLocalPlayerId(string playerId)
-    {
-        LocalPlayerId = playerId;
-    }
+    // ---- Envio ----
 
-    private static string DeriveWsUrl(string httpUrl)
+    public void Send(Dictionary<string, object> payload)
     {
-        if (string.IsNullOrEmpty(httpUrl)) return "ws://localhost:3000";
-        string url = httpUrl.TrimEnd('/');
-        if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        if (ws == null || ws.State != WebSocketState.Open) return;
+        string json = MiniJson.Serialize(payload);
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
+        try
         {
-            return "wss://" + url.Substring("https://".Length);
+            _ = ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None);
         }
-        if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        catch (Exception e)
         {
-            return "ws://" + url.Substring("http://".Length);
+            Debug.LogWarning("[FF25] WS send falhou: " + e.Message);
         }
-        return url;
     }
 
-    // --- Outgoing messages -------------------------------------------------------
-
-    public void JoinMatch(string matchId)
+    Dictionary<string, object> Base(string type)
     {
-        if (string.IsNullOrEmpty(matchId)) return;
-        CurrentMatchId = matchId;
-        pendingMatchId = matchId;
-        SendJson(new Dictionary<string, object>
-        {
-            { "type", "join" },
-            { "matchId", matchId }
-        });
+        var d = new Dictionary<string, object>();
+        d["type"] = type;
+        return d;
     }
 
-    /// <summary>Sends the local player's position. Throttled to moveSendRate/s.
-    /// Call every frame from MatchManager; only every 1/rate seconds a packet
-    /// actually goes out. Set force=true to send immediately (e.g. on drop).</summary>
-    public void SendMove(Vector3 position, float rotY, bool force = false)
+    public void SendJoin(string matchId)
     {
-        if (!force && Time.time - lastMoveSendTime < 1f / Mathf.Max(1f, moveSendRate))
-        {
-            return;
-        }
-        lastMoveSendTime = Time.time;
-        SendJson(new Dictionary<string, object>
-        {
-            { "type", "move" },
-            { "x", position.x },
-            { "y", position.y },
-            { "z", position.z },
-            { "rotY", rotY }
-        });
+        var d = Base("join");
+        d["matchId"] = matchId;
+        Send(d);
     }
 
-    public void SendShoot(string targetId, string weaponId)
+    public void SendMove(float x, float y, float z, float rotY)
     {
-        SendJson(new Dictionary<string, object>
-        {
-            { "type", "shoot" },
-            { "targetId", targetId ?? string.Empty },
-            { "weaponId", weaponId ?? string.Empty }
-        });
+        var d = Base("move");
+        d["x"] = x; d["y"] = y; d["z"] = z; d["rotY"] = rotY;
+        Send(d);
+    }
+
+    public void SendShoot(string targetId, int damage)
+    {
+        var d = Base("shoot");
+        d["targetId"] = targetId;
+        d["damage"] = damage;
+        Send(d);
+    }
+
+    public void SendJump()
+    {
+        Send(Base("jump"));
+    }
+
+    public void SendParachute()
+    {
+        Send(Base("parachute"));
     }
 
     public void SendLoot(string lootId)
     {
-        SendJson(new Dictionary<string, object>
+        var d = Base("loot");
+        d["lootId"] = lootId;
+        Send(d);
+    }
+
+    public void SendLeave()
+    {
+        Send(Base("leave"));
+    }
+
+    // ---- Recebimento (main thread) ----
+
+    void Dispatch(string json)
+    {
+        // Mensagens internas da fila (sempre despachadas na main thread).
+        if (json == "__connected__")
         {
-            { "type", "loot" },
-            { "lootId", lootId ?? string.Empty }
-        });
-    }
-
-    /// <summary>Player jumps out of the plane at world x,z (y is computed server-side).</summary>
-    public void SendDrop(float x, float z)
-    {
-        SendJson(new Dictionary<string, object>
-        {
-            { "type", "drop" },
-            { "x", x },
-            { "z", z }
-        });
-    }
-
-    public void SendEnterVehicle(string vehicleId)
-    {
-        SendJson(new Dictionary<string, object>
-        {
-            { "type", "enterVehicle" },
-            { "vehicleId", vehicleId ?? string.Empty }
-        });
-    }
-
-    public void SendExitVehicle()
-    {
-        SendJson(new Dictionary<string, object> { { "type", "exitVehicle" } });
-    }
-
-    public void SendPing()
-    {
-        SendJson(new Dictionary<string, object> { { "type", "ping" } });
-    }
-
-    private void SendJson(Dictionary<string, object> payload)
-    {
-        if (!IsConnected || websocket == null)
-        {
+            if (OnConnectedEvent != null) OnConnectedEvent();
             return;
         }
-
-        string json = MiniJson.Serialize(payload);
-        _ = websocket.SendText(json);
+        if (json.StartsWith("__error__:"))
+        {
+            string errMsg = json.Substring("__error__:".Length);
+            if (OnErrorEvent != null) OnErrorEvent(errMsg);
+            return;
+        }
+        Dictionary<string, object> data = null;
+        try { data = MiniJson.ParseObject(json); } catch { return; }
+        if (data == null) return;
+        string type = MiniJson.GetString(data, "type");
+        switch (type)
+        {
+            case "connected":
+                break;
+            case "match_state":
+                if (OnMatchState != null) OnMatchState(ParseMatchState(data));
+                break;
+            case "player_joined":
+                if (OnPlayerJoined != null) OnPlayerJoined(ParsePlayer(MiniJson.GetObject(data, "player") ?? data));
+                break;
+            case "player_left":
+                if (OnPlayerLeft != null) OnPlayerLeft(MiniJson.GetString(data, "playerId"));
+                break;
+            case "player_died":
+                if (OnPlayerDied != null) OnPlayerDied(MiniJson.GetString(data, "playerId"), MiniJson.GetString(data, "killerId"));
+                break;
+            case "zone_update":
+                {
+                    var z = MiniJson.GetObject(data, "zone");
+                    if (z != null && OnZoneUpdate != null)
+                        OnZoneUpdate((float)MiniJson.GetInt(z, "x"), (float)MiniJson.GetInt(z, "z"), (float)MiniJson.GetInt(z, "radius"));
+                    break;
+                }
+            case "match_ended":
+                if (OnMatchEnded != null) OnMatchEnded(new MatchResultDto
+                {
+                    placement = MiniJson.GetInt(data, "placement"),
+                    xp = MiniJson.GetInt(data, "xp"),
+                    rankPoints = MiniJson.GetInt(data, "rankPoints"),
+                    diamonds = MiniJson.GetInt(data, "diamonds"),
+                    kills = MiniJson.GetInt(data, "kills")
+                });
+                break;
+            case "error":
+                {
+                    string msg = MiniJson.GetString(data, "message");
+                    if (string.IsNullOrEmpty(msg)) msg = MiniJson.GetString(data, "code");
+                    LastError = string.IsNullOrEmpty(msg) ? "Erro do servidor." : msg;
+                    if (OnErrorEvent != null) OnErrorEvent(LastError);
+                    break;
+                }
+        }
     }
 
-    // --- Incoming messages ---------------------------------------------------------
-
-    private void HandleMessage(string json)
+    static RemotePlayerState ParsePlayer(Dictionary<string, object> d)
     {
-        if (string.IsNullOrEmpty(json))
+        if (d == null) return null;
+        return new RemotePlayerState
         {
-            return;
-        }
+            id = MiniJson.GetString(d, "id"),
+            username = MiniJson.GetString(d, "username"),
+            x = (float)MiniJson.GetInt(d, "x"),
+            y = (float)MiniJson.GetInt(d, "y"),
+            z = (float)MiniJson.GetInt(d, "z"),
+            hp = MiniJson.GetInt(d, "hp"),
+            alive = MiniJson.GetBool(d, "alive", true),
+            teamId = MiniJson.GetInt(d, "teamId")
+        };
+    }
 
-        string type = MiniJson.GetString(json, "type");
-        if (string.IsNullOrEmpty(type))
+    static MatchStateDto ParseMatchState(Dictionary<string, object> data)
+    {
+        var st = new MatchStateDto();
+        st.phase = MiniJson.GetString(data, "phase");
+        st.alive = MiniJson.GetInt(data, "alive");
+        var zone = MiniJson.GetObject(data, "zone");
+        if (zone != null)
         {
-            Debug.LogWarning("[OnlineGameClient] Mensagem sem 'type': " + json);
-            return;
+            st.zoneX = (float)MiniJson.GetInt(zone, "x");
+            st.zoneZ = (float)MiniJson.GetInt(zone, "z");
+            st.zoneRadius = (float)MiniJson.GetInt(zone, "radius");
         }
-
-        try
-        {
-            switch (type)
+        var players = MiniJson.GetArray(data, "players");
+        if (players != null)
+            foreach (var raw in players)
             {
-                case "match:joined":
-                    OnJoined?.Invoke(JsonUtility.FromJson<MatchJoinedDto>(json));
-                    break;
-                case "roster":
-                    OnRoster?.Invoke(JsonUtility.FromJson<RosterDto>(json));
-                    break;
-                case "plane":
-                    OnPlane?.Invoke(JsonUtility.FromJson<PlaneDto>(json));
-                    break;
-                case "zone":
-                    OnZone?.Invoke(JsonUtility.FromJson<ZoneDto>(json));
-                    break;
-                case "loot:spawned":
-                    OnLootSpawned?.Invoke(JsonUtility.FromJson<LootSpawnedDto>(json));
-                    break;
-                case "loot:taken":
-                    OnLootTaken?.Invoke(JsonUtility.FromJson<LootTakenDto>(json));
-                    break;
-                case "player:moved":
-                    OnPlayerMoved?.Invoke(JsonUtility.FromJson<PlayerMovedDto>(json));
-                    break;
-                case "player:shot":
-                    OnPlayerShot?.Invoke(JsonUtility.FromJson<PlayerShotDto>(json));
-                    break;
-                case "player:hit":
-                    OnPlayerHit?.Invoke(JsonUtility.FromJson<PlayerHitDto>(json));
-                    break;
-                case "player:died":
-                    OnPlayerDied?.Invoke(JsonUtility.FromJson<PlayerDiedDto>(json));
-                    break;
-                case "match:ended":
-                    OnMatchEnded?.Invoke(JsonUtility.FromJson<MatchEndedDto>(json));
-                    break;
-                case "announcement":
-                    OnAnnouncement?.Invoke(JsonUtility.FromJson<AnnouncementDto>(json).message);
-                    break;
-                case "error":
-                    OnError?.Invoke(JsonUtility.FromJson<ErrorDto>(json).Message);
-                    break;
-                default:
-                    Debug.LogWarning("[OnlineGameClient] Tipo de mensagem desconhecido: " + type);
-                    break;
+                var p = ParsePlayer(raw as Dictionary<string, object>);
+                if (p != null) st.players.Add(p);
             }
-        }
-        catch (Exception ex)
-        {
-            Debug.LogWarning("[OnlineGameClient] Falha ao interpretar mensagem '" + type + "': " + ex.Message);
-        }
+        var vehicles = MiniJson.GetArray(data, "vehicles");
+        if (vehicles != null)
+            foreach (var raw in vehicles)
+            {
+                var v = raw as Dictionary<string, object>;
+                if (v != null) st.vehicles.Add(new Vector3((float)MiniJson.GetInt(v, "x"), 0f, (float)MiniJson.GetInt(v, "z")));
+            }
+        return st;
     }
 }

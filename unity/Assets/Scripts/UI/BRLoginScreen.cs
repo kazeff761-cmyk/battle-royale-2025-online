@@ -1,216 +1,200 @@
+// BRLoginScreen — tela de login/cadastro em OnGUI (IMGUI, sem Canvas/TMP).
+// Fundo da ilha (Resources/FF25_LobbyBackground), "FF 25",
+// campos usuario/senha, ENTRAR / CRIAR CONTA.
+// Sem conta local falsa: tudo passa pelo servidor. Auto-login com token salvo.
 using UnityEngine;
 
-// ============================================================================
-// FF 25 — BRLoginScreen (tela de login/cadastro ONLINE, OnGUI)
-// Adaptado do protótipo offline: NÃO cria conta local em PlayerPrefs.
-// Login e cadastro usam o ApiClient e os endpoints reais do servidor
-// (POST /api/auth/login e /api/auth/register); a senha mínima é 8, como
-// o backend exige. Só o último usuário digitado é guardado (nunca a senha).
-// Se o servidor estiver fora do ar, a tela mostra o erro em vez de criar
-// uma conta local falsa. Ao logar, o perfil do servidor é aplicado no
-// BRProfile e o lobby é aberto pelo BRGameBootstrap.
-// ============================================================================
 public class BRLoginScreen : MonoBehaviour
 {
-    private const string LastUserKey = "FF25_LAST_USER";
+    public ApiClient api;
+    public BRGameBootstrap bootstrap;
 
-    private ApiClient api;
-    private BRGameBootstrap bootstrap;
+    public bool visible;
+    public bool IsVisible { get { return visible; } }
 
-    private string username = "";
-    private string password = "";
-    private string message = "Entre ou crie sua conta.";
-    private bool registerMode;
-    private bool busy;
-    private bool autoLoginTried;
+    string username = "";
+    string password = "";
+    string error = "";
+    bool busy;
+    bool triedAutoLogin;
 
-    private GUIStyle title, subtitle, button, field;
-    private Texture2D backgroundTexture;
+    Texture2D bgTexture;
+    GUIStyle titleStyle;
+    GUIStyle subtitleStyle;
+    GUIStyle labelStyle;
+    GUIStyle errorStyle;
+    GUIStyle buttonStyle;
+    GUIStyle fieldStyle;
+    bool stylesBuilt;
 
-    private void Awake()
+    void Start()
     {
-        api = FindObjectOfType<ApiClient>();
-        bootstrap = FindObjectOfType<BRGameBootstrap>();
-        username = PlayerPrefs.GetString(LastUserKey, string.Empty);
-        backgroundTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
+        bgTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
     }
 
-    private void Start()
+    public void Show()
     {
-        // Sessão salva: tenta entrar direto com o token guardado.
-        if (!autoLoginTried && api != null && api.IsLoggedIn)
+        visible = true;
+        gameObject.SetActive(true);
+        if (!triedAutoLogin)
         {
-            autoLoginTried = true;
-            busy = true;
-            message = "Entrando com a sessão salva...";
-            api.GetProfile((profile, error) =>
-            {
-                busy = false;
-                if (error != null || profile == null)
-                {
-                    api.Logout();
-                    message = "Sessão expirada. Faça login novamente.";
-                    return;
-                }
-                OnLoggedIn(profile);
-            });
+            triedAutoLogin = true;
+            TryAutoLogin();
         }
     }
 
-    private void OnGUI()
+    public void Hide()
     {
-        // O cursor fica livre nos menus (a câmera trava ele no início da cena).
-        Cursor.lockState = CursorLockMode.None;
-        Cursor.visible = true;
+        visible = false;
+        gameObject.SetActive(false);
+    }
 
-        if (title == null)
+    void TryAutoLogin()
+    {
+        if (api == null || !api.IsLoggedIn) return;
+        busy = true;
+        error = "";
+        api.GetProfile((profile, err) =>
         {
-            float scale = Mathf.Clamp(Screen.width / 900f, 0.75f, 1.35f);
-            title = new GUIStyle(GUI.skin.label)
+            busy = false;
+            if (err != null)
             {
-                fontSize = Mathf.RoundToInt(34 * scale),
-                fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleCenter
-            };
-            title.normal.textColor = Color.white;
-            subtitle = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.RoundToInt(14 * scale),
-                alignment = TextAnchor.MiddleCenter,
-                wordWrap = true
-            };
-            subtitle.normal.textColor = new Color(0.78f, 0.86f, 0.94f);
-            button = new GUIStyle(GUI.skin.button)
-            {
-                fontSize = Mathf.RoundToInt(17 * scale),
-                fontStyle = FontStyle.Bold
-            };
-            field = new GUIStyle(GUI.skin.textField)
-            {
-                fontSize = Mathf.RoundToInt(17 * scale),
-                alignment = TextAnchor.MiddleLeft
-            };
-        }
+                // Token invalido/expirado: volta para o login manual.
+                api.Logout();
+                error = "";
+                return;
+            }
+            if (bootstrap != null) bootstrap.ShowLobby();
+        });
+    }
 
-        float w = Screen.width, h = Screen.height;
-        // Fundo incluído em Assets/Resources: funciona também no APK, sem caminho externo.
-        if (backgroundTexture != null)
-        {
-            GUI.color = Color.white;
-            GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false);
-            GUI.color = new Color(0.008f, 0.025f, 0.045f, 0.66f);
-            GUI.DrawTexture(new Rect(0, 0, w, h), Texture2D.whiteTexture);
-        }
+    void BuildStyles()
+    {
+        if (stylesBuilt) return;
+        stylesBuilt = true;
+        float scale = Mathf.Clamp(Screen.width / 900f, 0.7f, 1.6f);
+
+        titleStyle = new GUIStyle(GUI.skin.label);
+        titleStyle.fontSize = Mathf.RoundToInt(64 * scale);
+        titleStyle.fontStyle = FontStyle.Bold;
+        titleStyle.normal.textColor = Color.white;
+        titleStyle.alignment = TextAnchor.MiddleCenter;
+
+        subtitleStyle = new GUIStyle(GUI.skin.label);
+        subtitleStyle.fontSize = Mathf.RoundToInt(20 * scale);
+        subtitleStyle.fontStyle = FontStyle.Bold;
+        subtitleStyle.normal.textColor = new Color(1f, 0.85f, 0.3f);
+        subtitleStyle.alignment = TextAnchor.MiddleCenter;
+
+        labelStyle = new GUIStyle(GUI.skin.label);
+        labelStyle.fontSize = Mathf.RoundToInt(18 * scale);
+        labelStyle.normal.textColor = Color.white;
+        labelStyle.alignment = TextAnchor.MiddleLeft;
+
+        errorStyle = new GUIStyle(GUI.skin.label);
+        errorStyle.fontSize = Mathf.RoundToInt(17 * scale);
+        errorStyle.normal.textColor = new Color(1f, 0.45f, 0.4f);
+        errorStyle.alignment = TextAnchor.MiddleCenter;
+        errorStyle.wordWrap = true;
+
+        buttonStyle = new GUIStyle(GUI.skin.button);
+        buttonStyle.fontSize = Mathf.RoundToInt(20 * scale);
+        buttonStyle.fontStyle = FontStyle.Bold;
+        buttonStyle.normal.textColor = Color.white;
+        buttonStyle.alignment = TextAnchor.MiddleCenter;
+
+        fieldStyle = new GUIStyle(GUI.skin.textField);
+        fieldStyle.fontSize = Mathf.RoundToInt(20 * scale);
+        fieldStyle.normal.textColor = Color.white;
+        fieldStyle.alignment = TextAnchor.MiddleLeft;
+    }
+
+    void OnGUI()
+    {
+        if (!visible) return;
+        BuildStyles();
+        if (bgTexture == null)
+            bgTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
+
+        // Fundo da ilha; se a imagem faltar, fundo escuro liso.
+        if (bgTexture != null)
+            GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), bgTexture, ScaleMode.ScaleToFit);
         else
-        {
-            GUI.color = new Color(0.018f, 0.045f, 0.075f);
-            GUI.DrawTexture(new Rect(0, 0, w, h), Texture2D.whiteTexture);
-        }
-        GUI.color = new Color(0.025f, 0.18f, 0.24f, 0.55f);
-        GUI.DrawTexture(new Rect(0, h * 0.66f, w, h * 0.34f), Texture2D.whiteTexture);
-        GUI.color = new Color(0.05f, 0.55f, 0.72f, 0.65f);
-        GUI.DrawTexture(new Rect(w * 0.12f, h * 0.18f, 5, h * 0.52f), Texture2D.whiteTexture);
+            GUI.color = new Color(0.05f, 0.08f, 0.14f);
+        if (bgTexture == null)
+            GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture);
         GUI.color = Color.white;
 
-        GUI.Label(new Rect(w * 0.12f, h * 0.12f, w * 0.76f, 60), "FF 25", title);
-        GUI.Label(new Rect(w * 0.12f, h * 0.12f + 56, w * 0.76f, 24), "BATTLE ROYALE ONLINE", subtitle);
+        float panelW = Mathf.Min(Screen.width * 0.86f, 560f);
+        float panelH = Mathf.Min(Screen.height * 0.82f, 520f);
+        float px = (Screen.width - panelW) / 2f;
+        float py = (Screen.height - panelH) / 2f;
 
-        float pw = Mathf.Min(430, w * 0.86f), ph = 362;
-        Rect panel = new Rect((w - pw) / 2, (h - ph) / 2 + 35, pw, ph);
-        GUI.color = new Color(0.012f, 0.035f, 0.055f, 0.96f);
-        GUI.Box(panel, GUIContent.none);
-        GUI.color = Color.white;
+        GUI.Box(new Rect(px, py, panelW, panelH), "");
 
-        GUI.Label(new Rect(panel.x + 18, panel.y + 15, panel.width - 36, 46),
-            registerMode ? "CRIAR CONTA" : "BEM-VINDO DE VOLTA", title);
-        GUI.Label(new Rect(panel.x + 20, panel.y + 66, panel.width - 40, 25), "Usuário", subtitle);
+        float x = px + 24f;
+        float w = panelW - 48f;
+        float y = py + 18f;
+
+        GUI.Label(new Rect(x, y, w, 80f), "FF 25", titleStyle);
+        y += 84f;
+        GUI.Label(new Rect(x, y, w, 30f), "BATTLE ROYALE ONLINE", subtitleStyle);
+        y += 44f;
+
+        GUI.Label(new Rect(x, y, w, 26f), "Usuário", labelStyle);
+        y += 28f;
+        username = GUI.TextField(new Rect(x, y, w, 44f), username, 32, fieldStyle);
+        y += 56f;
+
+        GUI.Label(new Rect(x, y, w, 26f), "Senha", labelStyle);
+        y += 28f;
+        password = GUI.PasswordField(new Rect(x, y, w, 44f), password, '*', 64, fieldStyle);
+        y += 58f;
+
         GUI.enabled = !busy;
-        username = GUI.TextField(new Rect(panel.x + 20, panel.y + 92, panel.width - 40, 42), username, field);
-        GUI.Label(new Rect(panel.x + 20, panel.y + 140, panel.width - 40, 25), "Senha", subtitle);
-        password = GUI.PasswordField(new Rect(panel.x + 20, panel.y + 167, panel.width - 40, 42), password, '●', field);
-        GUI.Label(new Rect(panel.x + 20, panel.y + 212, panel.width - 40, 38), message, subtitle);
-        if (GUI.Button(new Rect(panel.x + 20, panel.y + 254, panel.width - 40, 45),
-            registerMode ? "CADASTRAR E ENTRAR" : "ENTRAR", button))
-        {
-            Authenticate();
-        }
-        if (GUI.Button(new Rect(panel.x + 20, panel.y + 304, panel.width - 40, 34),
-            registerMode ? "JÁ TENHO CONTA" : "CRIAR CONTA", button))
-        {
-            registerMode = !registerMode;
-            message = registerMode
-                ? "Escolha usuário e senha para criar sua conta no servidor."
-                : "Entre com sua conta do servidor.";
-        }
+        if (GUI.Button(new Rect(x, y, w, 52f), busy ? "AGUARDE..." : "ENTRAR", buttonStyle))
+            DoLogin(false);
+        y += 62f;
+        if (GUI.Button(new Rect(x, y, w, 52f), "CRIAR CONTA", buttonStyle))
+            DoLogin(true);
         GUI.enabled = true;
-        GUI.Label(new Rect(10, h - 27, w - 20, 20), "CONTA ONLINE • SERVIDOR FF 25", subtitle);
+        y += 62f;
+
+        if (!string.IsNullOrEmpty(error))
+            GUI.Label(new Rect(x, y, w, 60f), error, errorStyle);
     }
 
-    private void Authenticate()
+    void DoLogin(bool createAccount)
     {
-        if (busy) return;
-        username = username.Trim();
-        if (username.Length < 3 || username.Length > 24)
-        {
-            message = "Usuário precisa ter de 3 a 24 caracteres.";
-            return;
-        }
-        if (password.Length < 8)
-        {
-            message = "Senha precisa ter ao menos 8 caracteres.";
-            return;
-        }
-        if (api == null) api = FindObjectOfType<ApiClient>();
         if (api == null)
         {
-            message = "Sem conexão com o servidor. Tente de novo.";
+            error = ApiClient.NoConnectionMessage;
             return;
         }
-
-        busy = true;
-        message = registerMode ? "Criando conta..." : "Entrando...";
-        if (registerMode)
+        if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
         {
-            api.Register(username, password, (profile, error) =>
+            error = "Digite usuário e senha.";
+            return;
+        }
+        busy = true;
+        error = "";
+        if (createAccount)
+        {
+            api.Register(username, username, password, (ok, err) =>
             {
                 busy = false;
-                if (error != null || profile == null)
-                {
-                    message = "Falha no cadastro: " + (error ?? "resposta inválida do servidor.");
-                    return;
-                }
-                OnLoggedIn(profile);
+                if (!ok) { error = string.IsNullOrEmpty(err) ? "Não foi possível criar a conta." : err; return; }
+                if (bootstrap != null) bootstrap.ShowLobby();
             });
         }
         else
         {
-            api.Login(username, password, (profile, error) =>
+            api.Login(username, password, (ok, err) =>
             {
                 busy = false;
-                if (error != null || profile == null)
-                {
-                    message = "Falha no login: " + (error ?? "resposta inválida do servidor.");
-                    return;
-                }
-                OnLoggedIn(profile);
+                if (!ok) { error = string.IsNullOrEmpty(err) ? "Usuário ou senha inválidos." : err; return; }
+                if (bootstrap != null) bootstrap.ShowLobby();
             });
         }
-    }
-
-    private void OnLoggedIn(PlayerProfile profile)
-    {
-        // Só o usuário digitado é guardado; a senha nunca vai para PlayerPrefs.
-        PlayerPrefs.SetString(LastUserKey, username);
-        PlayerPrefs.Save();
-
-        if (BRProfile.Instance == null)
-        {
-            new GameObject("BR_Profile").AddComponent<BRProfile>();
-        }
-        BRProfile.Instance.ApplyProfile(profile);
-
-        if (bootstrap == null) bootstrap = FindObjectOfType<BRGameBootstrap>();
-        if (bootstrap != null) bootstrap.ShowLobby();
-        Destroy(gameObject);
     }
 }

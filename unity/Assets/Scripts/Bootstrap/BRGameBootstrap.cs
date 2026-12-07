@@ -1,201 +1,123 @@
+// BRGameBootstrap — orquestrador do fluxo do jogo:
+// ShowLogin() -> ShowLobby() -> StartMatch(mode) -> ReturnToLobby() / Logout().
+// Esconde o jogador no lobby, mostra na partida.
+// NAO constroi mundo/jogador (isso e do RuntimeBootstrap).
 using UnityEngine;
 
-// ============================================================================
-// FF 25 — BRGameBootstrap (orquestrador das telas BR)
-// Adaptado do protótipo offline: NÃO constrói mundo, jogador, bots, zona
-// nem loot — tudo isso já é feito pelo RuntimeBootstrap (mundo 800x800,
-// prédios, zona, avião, veículos, ApiClient/OnlineGameClient, jogador
-// local, MatchManager, LootManager). Este script só orquestra o fluxo:
-// login BR -> lobby BR 3D -> COMEÇAR (partida ONLINE pelo MatchManager)
-// -> HUD BR -> fim de partida -> voltar ao lobby.
-// Criado pelo RuntimeBootstrap no fim do Awake, depois que a rede e o
-// jogador já existem — a ordem é determinística.
-// ============================================================================
 public class BRGameBootstrap : MonoBehaviour
 {
-    public ApiClient Api { get; private set; }
-    public MatchManager Match { get; private set; }
-    public bool MatchStarted { get; private set; }
+    public ApiClient api;
+    public BRProfile profile;
+    public BRLoginScreen loginScreen;
+    public BRMainLobby lobby;
+    public BRRuntimeHUD hud;
+    public MatchManager match;
+    public GameObject localPlayer;
+    public CameraController cameraController;
 
-    private BRLoginScreen loginScreen;
-    private BRMainLobby lobby;
-    private BRRuntimeHUD hud;
+    public string CurrentScreen { get; private set; }
 
-    private void Awake()
-    {
-        Api = FindObjectOfType<ApiClient>();
-        Match = FindObjectOfType<MatchManager>();
-        if (Api == null)
-        {
-            Debug.LogError("[BRGameBootstrap] ApiClient não encontrado na cena.");
-        }
-        if (Match == null)
-        {
-            Debug.LogError("[BRGameBootstrap] MatchManager não encontrado na cena.");
-        }
-        ShowLogin();
-    }
-
-    /// <summary>Mostra a tela de login BR (tela inicial do jogo).</summary>
     public void ShowLogin()
     {
-        if (Api == null) Api = FindObjectOfType<ApiClient>();
-        if (Match == null) Match = FindObjectOfType<MatchManager>();
-        if (loginScreen == null)
-        {
-            loginScreen = new GameObject("BR_LoginScreen").AddComponent<BRLoginScreen>();
-        }
-        loginScreen.enabled = true;
-        if (lobby != null)
-        {
-            lobby.HideForMatch();
-        }
-        HidePlayer();
+        CurrentScreen = "login";
+        if (lobby != null) lobby.Hide();
+        if (hud != null) hud.Hide();
+        if (localPlayer != null) localPlayer.SetActive(false);
+        if (loginScreen != null) loginScreen.Show();
+        SetupLobbyCamera();
     }
 
-    /// <summary>Mostra o lobby BR 3D (depois do login ou do fim de uma partida).</summary>
     public void ShowLobby()
     {
-        if (loginScreen != null)
-        {
-            loginScreen.enabled = false;
-        }
-        if (hud != null)
-        {
-            hud.enabled = false;
-        }
-        if (lobby == null)
-        {
-            lobby = new GameObject("BR_MainLobby").AddComponent<BRMainLobby>();
-        }
-        lobby.Show();
-        HidePlayer();
+        CurrentScreen = "lobby";
+        if (loginScreen != null) loginScreen.Hide();
+        if (hud != null) hud.Hide();
+        if (localPlayer != null) localPlayer.SetActive(false);
+        if (match != null && match.CurrentPhase != MatchManager.Phase.Idle)
+            match.LeaveMatch();
+        if (lobby != null) lobby.Show();
+        SetupLobbyCamera();
     }
 
-    /// <summary>Inicia a partida ONLINE pelo fluxo que já existe:
-    /// MatchManager.StartOnlineMatch(mode) — o mesmo que os botões
-    /// SOLO/DUO/SQUAD do UIManager chamavam. Modos: "solo" | "duo" | "squad".</summary>
     public void StartMatch(string mode)
     {
-        if (MatchStarted)
-        {
-            return;
-        }
-        if (Match == null) Match = FindObjectOfType<MatchManager>();
-        if (Match == null)
-        {
-            Debug.LogError("[BRGameBootstrap] MatchManager não configurado — não dá para iniciar a partida.");
-            return;
-        }
-        MatchStarted = true;
-        if (loginScreen != null)
-        {
-            loginScreen.enabled = false;
-        }
         try
         {
-            if (lobby != null)
+            CurrentScreen = "match";
+            if (loginScreen != null) loginScreen.Hide();
+            if (lobby != null) lobby.Hide();
+            if (localPlayer != null)
             {
-                lobby.HideForMatch();
+                localPlayer.SetActive(true);
+                var health = localPlayer.GetComponent<PlayerHealth>();
+                if (health != null) health.ResetHealth();
+                var weapon = localPlayer.GetComponent<WeaponController>();
+                if (weapon != null) weapon.Reload();
+                var para = localPlayer.GetComponent<ParachuteController>();
+                if (para != null) para.CloseParachute();
+                var controller = localPlayer.GetComponent<ThirdPersonController>();
+                if (controller != null && controller.planeTransform != null)
+                    controller.StartRidePlane();
+                else
+                {
+                    localPlayer.transform.position = new Vector3(0f, 1f, 0f);
+                    localPlayer.transform.rotation = Quaternion.identity;
+                }
             }
-            ShowPlayer();
+            if (hud != null) hud.Show();
             SnapCameraToPlayer();
-            EnsureHUD();
-            Match.StartOnlineMatch(mode);
+            if (match != null)
+            {
+                if (profile != null) match.LocalPlayerId = !string.IsNullOrEmpty(profile.id) ? profile.id : profile.username;
+                match.StartOnlineMatch(mode);
+            }
+            else if (hud != null)
+                hud.ShowError("Servidor indisponível. Tente de novo.");
         }
         catch (System.Exception e)
         {
-            Debug.LogError("[BRGameBootstrap] Falha ao iniciar a partida: " + e);
-            EnsureHUD();
+            Debug.LogWarning("[FF25] Falha ao iniciar partida: " + e.Message);
             if (hud != null) hud.ShowError("Não foi possível iniciar a partida. Tente de novo.");
         }
     }
 
-    /// <summary>Coloca a câmera atrás do jogador na hora: sem isso a câmera
-    /// pode ficar parada no lugar do lobby e a partida começa só no azul.</summary>
-    private void SnapCameraToPlayer()
-    {
-        GameObject player = LocalPlayerGO();
-        if (player == null) return;
-        Camera cam = Camera.main;
-        if (cam == null) cam = FindObjectOfType<Camera>();
-        if (cam == null) return;
-        CameraController controller = cam.GetComponent<CameraController>();
-        if (controller == null) controller = FindObjectOfType<CameraController>();
-        if (controller != null)
-        {
-            controller.target = player.transform;
-            controller.enabled = true;
-        }
-        Vector3 behind = player.transform.position + Vector3.up * 2f
-            - player.transform.forward * 5f;
-        cam.transform.position = behind;
-        cam.transform.LookAt(player.transform.position + Vector3.up * 1.5f);
-    }
-
-    /// <summary>Volta ao lobby depois de uma partida (morte ou fim).
-    /// Sai da partida online primeiro e depois reabre o lobby 3D.</summary>
     public void ReturnToLobby()
     {
-        MatchStarted = false;
-        if (Match != null)
-        {
-            // LeaveMatch é seguro em qualquer fase (Disconnect é null-safe
-            // e o uiManager dele é nulo neste fluxo — tudo com "?.").
-            Match.LeaveMatch();
-        }
-        if (hud != null)
-        {
-            hud.enabled = false;
-            hud.ClearEndResult();
-        }
+        if (match != null) match.LeaveMatch();
         ShowLobby();
     }
 
-    /// <summary>Sai da conta: limpa o token e o perfil e volta à tela de login.</summary>
     public void Logout()
     {
-        MatchStarted = false;
-        Api?.Logout();
-        BRProfile.Instance?.Clear();
-        if (hud != null)
-        {
-            hud.enabled = false;
-        }
-        if (lobby != null)
-        {
-            lobby.HideForMatch();
-        }
+        if (api != null) api.Logout();
+        if (profile != null) profile.Clear();
+        if (match != null) match.LeaveMatch();
         ShowLogin();
     }
 
-    private void EnsureHUD()
+    public void SnapCameraToPlayer()
     {
-        if (hud == null)
+        // Camera IMEDIATAMENTE atras do jogador ao iniciar a partida.
+        Camera cam = Camera.main;
+        if (cam == null) cam = FindObjectOfType<Camera>();
+        if (cam == null || localPlayer == null) return;
+        if (cameraController != null)
         {
-            hud = new GameObject("BR_RuntimeHUD").AddComponent<BRRuntimeHUD>();
+            cameraController.SnapBehind(localPlayer.transform);
+            return;
         }
-        hud.enabled = true;
+        Vector3 back = localPlayer.transform.forward * -6f + Vector3.up * 3f;
+        cam.transform.position = localPlayer.transform.position + back;
+        cam.transform.LookAt(localPlayer.transform.position + Vector3.up * 1.5f);
     }
 
-    private GameObject LocalPlayerGO()
+    void SetupLobbyCamera()
     {
-        if (Match != null && Match.localPlayer != null) return Match.localPlayer;
-        GameObject player = GameObject.FindGameObjectWithTag("Player");
-        return player;
-    }
-
-    /// <summary>Esconde o jogador local enquanto o lobby 3D está na tela
-    /// (o avatar do palco é outro objeto, criado pelo lobby).</summary>
-    private void HidePlayer()
-    {
-        GameObject player = LocalPlayerGO();
-        if (player != null) player.SetActive(false);
-    }
-
-    private void ShowPlayer()
-    {
-        GameObject player = LocalPlayerGO();
-        if (player != null) player.SetActive(true);
+        Camera cam = Camera.main;
+        if (cam == null) cam = FindObjectOfType<Camera>();
+        if (cam == null) return;
+        cam.transform.position = new Vector3(0f, 3.4f, -10.5f);
+        cam.fieldOfView = 52f;
+        cam.transform.LookAt(new Vector3(0f, 1.2f, 0f));
     }
 }

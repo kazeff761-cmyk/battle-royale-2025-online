@@ -1,226 +1,72 @@
+// LootManager — caixas de loot espalhadas pelo mapa.
+// PEGAR remove a caixa e avisa o servidor (match.Loot); o que o jogador
+// ganha vem do servidor, nunca inventado localmente.
 using System.Collections.Generic;
 using UnityEngine;
 
-// ============================================================================
-// BATTLE ROYALE 2025 ONLINE — LootManager
-// Spawns loot pickups from server "loot:spawned" messages and lets the local
-// player pick them up with E (PC) or the loot button (mobile).
-// Kinds: weapon (grants a weapon by weaponId), armor (+25 max HP),
-//        medkit (+50 HP), ammo (+60 reserve ammo).
-// Pickup is confirmed to the server via OnlineGameClient.SendLoot(lootId);
-// the server is authoritative — if it rejects, the item simply stays.
-// Prefabs are optional: without them, colored primitive boxes are built.
-// ============================================================================
-
-/// <summary>One loot pickup in the world. Added at runtime to the spawned instance.</summary>
-public class LootPickup : MonoBehaviour
-{
-    public string lootId;
-    public string kind;
-    public string weaponId;
-}
-
 public class LootManager : MonoBehaviour
 {
-    [Header("Prefabs (opcional — sem eles, caixas coloridas são criadas)")]
-    public GameObject weaponPickupPrefab;
-    public GameObject armorPickupPrefab;
-    public GameObject medkitPickupPrefab;
-    public GameObject ammoPickupPrefab;
+    public MatchManager match;
 
-    [Header("Coleta")]
-    public float pickupRange = 2.5f;
-
-    [Header("Referências")]
-    public OnlineGameClient onlineClient;
-    public WeaponController playerWeapon;
-    public PlayerHealth playerHealth;
-    public GameObject localPlayer;
-    public HUDController hud;
-
-    private readonly Dictionary<string, LootPickup> activeLoot = new Dictionary<string, LootPickup>();
-
-    private void Awake()
+    class LootItem
     {
-        if (localPlayer == null)
+        public string id;
+        public GameObject go;
+    }
+
+    readonly List<LootItem> loots = new List<LootItem>();
+    const float PickupRange = 3f;
+
+    void Start()
+    {
+        SpawnLoot();
+    }
+
+    void SpawnLoot()
+    {
+        Vector3[] spots = new Vector3[]
         {
-            localPlayer = GameObject.FindGameObjectWithTag("Player");
-        }
-        if (localPlayer != null)
+            new Vector3(5f, 0f, 8f), new Vector3(-12f, 0f, -6f), new Vector3(20f, 0f, -15f),
+            new Vector3(-30f, 0f, 25f), new Vector3(45f, 0f, 10f), new Vector3(-55f, 0f, -35f),
+            new Vector3(70f, 0f, -50f), new Vector3(-80f, 0f, 40f), new Vector3(15f, 0f, 60f),
+            new Vector3(-20f, 0f, -70f), new Vector3(100f, 0f, 30f), new Vector3(-110f, 0f, -20f)
+        };
+        for (int i = 0; i < spots.Length; i++)
         {
-            if (playerWeapon == null) playerWeapon = localPlayer.GetComponent<WeaponController>();
-            if (playerHealth == null) playerHealth = localPlayer.GetComponent<PlayerHealth>();
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = "Loot_" + i;
+            go.transform.position = spots[i] + new Vector3(0f, 0.5f, 0f);
+            go.transform.localScale = new Vector3(1f, 1f, 1f);
+            FF25Materials.ApplyColor(go, new Color(0.95f, 0.8f, 0.2f));
+            loots.Add(new LootItem { id = "loot-" + i, go = go });
         }
     }
 
-    private void Update()
+    public string NearestLootId(Vector3 playerPos)
     {
-        // Show the loot prompt when the player stands near a pickup.
-        LootPickup nearest = GetNearestPickup();
-        if (nearest != null && hud != null)
+        string best = null;
+        float bestDist = PickupRange;
+        foreach (var l in loots)
         {
-            hud.ShowLootPrompt("Pressione E para pegar: " + Describe(nearest));
-        }
-        else if (hud != null)
-        {
-            hud.HideLootPrompt();
-        }
-    }
-
-    /// <summary>Spawns pickups from a server "loot:spawned" message (array).</summary>
-    public void SpawnLoot(LootSpawnedDto dto)
-    {
-        if (dto == null || dto.loot == null) return;
-        foreach (LootItem item in dto.loot)
-        {
-            SpawnOne(item);
-        }
-    }
-
-    private void SpawnOne(LootItem item)
-    {
-        if (item == null || string.IsNullOrEmpty(item.lootId)) return;
-        if (activeLoot.ContainsKey(item.lootId)) return;
-
-        GameObject prefab = PrefabForKind(item.kind);
-        GameObject instance;
-        if (prefab != null)
-        {
-            instance = Instantiate(prefab, item.Position, Quaternion.identity, transform);
-        }
-        else
-        {
-            instance = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            instance.transform.SetParent(transform);
-            instance.transform.position = item.Position;
-            instance.transform.localScale = new Vector3(0.7f, 0.7f, 0.7f);
-            var renderer = instance.GetComponent<Renderer>();
-            if (renderer != null)
+            if (l.go == null) continue;
+            float d = Vector3.Distance(playerPos, l.go.transform.position);
+            if (d < bestDist)
             {
-                renderer.material.color = ColorForKind(item.kind);
-            }
-            Destroy(instance.GetComponent<Collider>());
-        }
-
-        instance.name = "Loot_" + item.kind + "_" + item.lootId;
-        LootPickup pickup = instance.GetComponent<LootPickup>();
-        if (pickup == null)
-        {
-            pickup = instance.AddComponent<LootPickup>();
-        }
-        pickup.lootId = item.lootId;
-        pickup.kind = item.kind;
-        pickup.weaponId = item.WeaponId;
-        activeLoot[item.lootId] = pickup;
-    }
-
-    /// <summary>Tries to pick up the nearest loot in range. Returns true if one was taken.</summary>
-    public bool TryPickupNearest()
-    {
-        LootPickup nearest = GetNearestPickup();
-        if (nearest == null)
-        {
-            return false;
-        }
-
-        GrantLoot(nearest);
-        onlineClient?.SendLoot(nearest.lootId);
-        activeLoot.Remove(nearest.lootId);
-        Destroy(nearest.gameObject);
-        return true;
-    }
-
-    public int ActiveLootCount => activeLoot.Count;
-
-    private LootPickup GetNearestPickup()
-    {
-        if (localPlayer == null || activeLoot.Count == 0)
-        {
-            return null;
-        }
-
-        LootPickup nearest = null;
-        float nearestDistance = pickupRange;
-        foreach (var kv in activeLoot)
-        {
-            LootPickup pickup = kv.Value;
-            if (pickup == null) continue;
-            float d = Vector3.Distance(localPlayer.transform.position, pickup.transform.position);
-            if (d < nearestDistance)
-            {
-                nearest = pickup;
-                nearestDistance = d;
+                bestDist = d;
+                best = l.id;
             }
         }
-        return nearest;
+        return best;
     }
 
-    private void GrantLoot(LootPickup pickup)
+    public void Pickup(string lootId)
     {
-        switch (pickup.kind)
+        foreach (var l in loots)
         {
-            case "weapon":
-                if (playerWeapon != null && !string.IsNullOrEmpty(pickup.weaponId))
-                {
-                    playerWeapon.EquipWeapon(pickup.weaponId);
-                }
-                break;
-            case "armor":
-                // Colete: +25 de vida máxima e cura 25.
-                if (playerHealth != null)
-                {
-                    playerHealth.maxHealth += 25;
-                    playerHealth.Heal(25);
-                }
-                break;
-            case "medkit":
-                playerHealth?.Heal(50);
-                break;
-            case "ammo":
-                playerWeapon?.AddReserveAmmo(60);
-                break;
-            default:
-                Debug.LogWarning("[LootManager] Tipo de loot desconhecido: " + pickup.kind);
-                break;
-        }
-    }
-
-    private static string Describe(LootPickup pickup)
-    {
-        if (pickup.kind == "weapon" && !string.IsNullOrEmpty(pickup.weaponId))
-        {
-            return pickup.weaponId;
-        }
-        switch (pickup.kind)
-        {
-            case "armor": return "Colete (+25 HP máx)";
-            case "medkit": return "Kit médico (+50 HP)";
-            case "ammo": return "Munição (+60)";
-            default: return pickup.kind;
-        }
-    }
-
-    private GameObject PrefabForKind(string kind)
-    {
-        switch (kind)
-        {
-            case "weapon": return weaponPickupPrefab;
-            case "armor": return armorPickupPrefab;
-            case "medkit": return medkitPickupPrefab;
-            case "ammo": return ammoPickupPrefab;
-            default: return null;
-        }
-    }
-
-    private static Color ColorForKind(string kind)
-    {
-        switch (kind)
-        {
-            case "weapon": return new Color(1f, 0.8f, 0.2f); // amarelo
-            case "armor": return new Color(0.2f, 0.5f, 1f);  // azul
-            case "medkit": return new Color(0.2f, 0.9f, 0.3f); // verde
-            case "ammo": return new Color(0.9f, 0.4f, 0.1f);  // laranja
-            default: return Color.white;
+            if (l.id != lootId) continue;
+            if (l.go != null) Destroy(l.go);
+            loots.Remove(l);
+            return;
         }
     }
 }

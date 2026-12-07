@@ -1,89 +1,287 @@
 #!/usr/bin/env python3
-"""Offline structural checks for Battle Royale 2025 Unity project.
-Does not replace importing/building/running the project in Unity.
+"""Verificacao estatica do projeto Unity FF 25 (rebuild do zero).
+
+Roda sem Unity e sem compilador C#: checa arquivos, settings, referencias
+e equilibrio de chaves/parenteeses/colchetes de todos os .cs.
+Saida: N PASS, 0 FAIL (ou lista as falhas). Exit code 0 so se 0 FAIL.
 """
-from pathlib import Path
-import re, sys, json
-ROOT = Path(__file__).resolve().parents[1]
-checks=[]
-def check(name, ok, detail=''):
-    checks.append((name, bool(ok), detail))
+import json
+import os
+import re
+import sys
 
-# Unity project essentials
-check('ProjectVersion exists', (ROOT/'ProjectSettings/ProjectVersion.txt').is_file())
-check('Unity version is 2022.3.20f1', '2022.3.20f1' in (ROOT/'ProjectSettings/ProjectVersion.txt').read_text())
-check('Package manifest parses', True)
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PASS = 0
+FAIL = 0
+FAILURES = []
+
+
+def check(name, ok, detail=""):
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        print("PASS  " + name)
+    else:
+        FAIL += 1
+        FAILURES.append(name + (" — " + detail if detail else ""))
+        print("FAIL  " + name + (" — " + detail if detail else ""))
+
+
+def read(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def cs_files():
+    out = []
+    for base, _dirs, files in os.walk(os.path.join(ROOT, "Assets")):
+        for fn in sorted(files):
+            if fn.endswith(".cs"):
+                out.append(os.path.join(base, fn))
+    return out
+
+
+# ---------- 1. Estrutura de arquivos ----------
+REQUIRED = [
+    "ProjectSettings/ProjectSettings.asset",
+    "ProjectSettings/TagManager.asset",
+    "ProjectSettings/EditorBuildSettings.asset",
+    "Packages/manifest.json",
+    "Assets/Scenes/Main.unity",
+    "Assets/Resources/FF25_LobbyBackground.png",
+    "Assets/Scripts/Network/MiniJson.cs",
+    "Assets/Scripts/Network/ApiClient.cs",
+    "Assets/Scripts/Network/OnlineGameClient.cs",
+    "Assets/Scripts/Network/MatchManager.cs",
+    "Assets/Scripts/Network/NetworkPlayer.cs",
+    "Assets/Scripts/Progression/BRProfile.cs",
+    "Assets/Scripts/UI/SkinCatalog.cs",
+    "Assets/Scripts/UI/FF25Materials.cs",
+    "Assets/Scripts/UI/BRLoginScreen.cs",
+    "Assets/Scripts/UI/BRMainLobby.cs",
+    "Assets/Scripts/UI/BRRuntimeHUD.cs",
+    "Assets/Scripts/Bootstrap/BRGameBootstrap.cs",
+    "Assets/Scripts/RuntimeBootstrap.cs",
+    "Assets/Scripts/Player/ThirdPersonController.cs",
+    "Assets/Scripts/Player/CameraController.cs",
+    "Assets/Scripts/Player/PlayerHealth.cs",
+    "Assets/Scripts/Player/ParachuteController.cs",
+    "Assets/Scripts/Combat/WeaponController.cs",
+    "Assets/Scripts/World/ZoneController.cs",
+    "Assets/Scripts/World/GameManager.cs",
+    "Assets/Scripts/World/LootManager.cs",
+    "Assets/Scripts/World/VehicleController.cs",
+]
+for rel in REQUIRED:
+    check("existe " + rel, os.path.isfile(os.path.join(ROOT, rel)))
+
+# ---------- 2. TagManager: 7 tags padrao ----------
+tag_path = os.path.join(ROOT, "ProjectSettings/TagManager.asset")
+tags = []
+if os.path.isfile(tag_path):
+    txt = read(tag_path)
+    for t in ["Untagged", "Respawn", "Finish", "EditorOnly", "MainCamera", "Player", "GameController"]:
+        if re.search(r"^\s*-\s*" + t + r"\s*$", txt, re.M):
+            tags.append(t)
+check("TagManager tem as 7 tags padrao",
+      tags == ["Untagged", "Respawn", "Finish", "EditorOnly", "MainCamera", "Player", "GameController"],
+      "faltando: " + str(set(["Untagged", "Respawn", "Finish", "EditorOnly", "MainCamera", "Player", "GameController"]) - set(tags)))
+
+# ---------- 3. ProjectSettings ----------
+ps_path = os.path.join(ROOT, "ProjectSettings/ProjectSettings.asset")
+ps = read(ps_path) if os.path.isfile(ps_path) else ""
+check("bundle id Android com.battleroyale2025.ff25",
+      "Android: com.battleroyale2025.ff25" in ps)
+check("productName FF 25", "productName: FF 25" in ps)
+check("companyName FF25", "companyName: FF25" in ps)
+check("defaultScreenOrientation 3 (LandscapeLeft)",
+      re.search(r"defaultScreenOrientation:\s*3\b", ps) is not None)
+
+# ---------- 4. EditorBuildSettings registra Main.unity ----------
+ebs_path = os.path.join(ROOT, "ProjectSettings/EditorBuildSettings.asset")
+ebs = read(ebs_path) if os.path.isfile(ebs_path) else ""
+check("EditorBuildSettings registra Assets/Scenes/Main.unity habilitada",
+      "path: Assets/Scenes/Main.unity" in ebs and "enabled: 1" in ebs)
+
+# ---------- 5. manifest.json sem pacotes externos ----------
+man_path = os.path.join(ROOT, "Packages/manifest.json")
 try:
-    manifest=json.loads((ROOT/'Packages/manifest.json').read_text())
-    check('NativeWebSocket dependency declared', 'com.endel.nativewebsocket' in manifest.get('dependencies',{}))
-    check('UGUI dependency declared', 'com.unity.ugui' in manifest.get('dependencies',{}))
-    check('TextMeshPro dependency declared', 'com.unity.textmeshpro' in manifest.get('dependencies',{}))
+    man = json.load(open(man_path))
+    deps = man.get("dependencies", {})
+    check("manifest.json valido e sem pacotes externos", deps == {}, "deps: " + str(deps))
 except Exception as e:
-    check('Package manifest parses', False, str(e))
+    check("manifest.json valido e sem pacotes externos", False, str(e))
 
-scene=(ROOT/'Assets/Scenes/Main.unity').read_text(errors='replace')
-check('Main scene exists', bool(scene))
-check('Main Camera tagged', 'm_TagString: MainCamera' in scene)
-check('GameManager object exists', 'm_Name: GameManager' in scene)
-rbmeta=(ROOT/'Assets/Scripts/RuntimeBootstrap.cs.meta').read_text()
-rbguid=re.search(r'guid:\s*(\w+)', rbmeta).group(1)
-check('RuntimeBootstrap attached to scene GameManager', rbguid in scene)
-check('Main scene in build settings', 'Assets/Scenes/Main.unity' in (ROOT/'ProjectSettings/EditorBuildSettings.asset').read_text())
+# ---------- 6. Cena Main.unity ----------
+scene_path = os.path.join(ROOT, "Assets/Scenes/Main.unity")
+scene = read(scene_path) if os.path.isfile(scene_path) else ""
+check("Main.unity referencia o RuntimeBootstrap (guid db9e6bf31389450a9b0a0fd9a1acb978)",
+      "db9e6bf31389450a9b0a0fd9a1acb978" in scene)
+check("Main.unity tem Main Camera com tag MainCamera",
+      "m_Name: Main Camera" in scene and "m_TagString: MainCamera" in scene)
+check("Main.unity tem Directional Light", "m_Name: Directional Light" in scene)
+check("Main.unity tem Ground 800x800 (escala 80)",
+      "m_Name: Ground" in scene and "m_LocalScale: {x: 80, y: 1, z: 80}" in scene)
+check("Main.unity tem GameManager com RuntimeBootstrap",
+      "m_Name: GameManager" in scene)
+check("Main.unity: cor de limpeza azul-ceu",
+      "m_BackGroundColor: {r: 0.529, g: 0.808, b: 0.922, a: 1}" in scene)
 
-# Background integration
-img=ROOT/'Assets/Resources/FF25_LobbyBackground.png'
-meta=Path(str(img)+'.meta')
-check('Lobby background PNG exists', img.is_file())
-check('Lobby background PNG non-empty', img.is_file() and img.stat().st_size > 100_000)
-check('Lobby background importer metadata exists', meta.is_file())
-login=(ROOT/'Assets/Scripts/UI/BRLoginScreen.cs').read_text()
-lobby=(ROOT/'Assets/Scripts/UI/BRMainLobby.cs').read_text()
-check('Login loads background from Resources', 'Resources.Load<Texture2D>("FF25_LobbyBackground")' in login)
-check('Login draws loaded background', 'GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false)' in login)
-check('Lobby loads background from Resources', 'Resources.Load<Texture2D>("FF25_LobbyBackground")' in lobby)
-# O lobby usa o fundo como painel 3D atrás do palco (o desenho por cima na
-# tela escondia o palco). Aceita o painel 3D como "fundo desenhado".
-check('Lobby draws loaded background', 'GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false)' in lobby or ('Lobby_Backdrop' in lobby and 'backdropMat.mainTexture = backgroundTexture' in lobby))
+# ---------- 7. Servidor correto, sem localhost ----------
+api_path = os.path.join(ROOT, "Assets/Scripts/Network/ApiClient.cs")
+api = read(api_path) if os.path.isfile(api_path) else ""
+check("serverUrl = https://battle-royale-2025-online.onrender.com",
+      "https://battle-royale-2025-online.onrender.com" in api)
+localhost_hits = []
+for f in cs_files():
+    if "localhost" in read(f):
+        localhost_hits.append(os.path.basename(f))
+check("nenhum localhost nos scripts", not localhost_hits, str(localhost_hits))
+check("OnlineGameClient deriva wss do serverUrl",
+      "wss://" in read(os.path.join(ROOT, "Assets/Scripts/Network/OnlineGameClient.cs")))
 
-# Core gameplay and flow components exist
-required=['BRGameBootstrap','BRLoginScreen','BRMainLobby','BRRuntimeHUD','ApiClient','OnlineGameClient','MatchManager','GameManager','ThirdPersonController','CameraController','PlayerHealth','WeaponController','EnemyAI','ZoneController','LootManager','VehicleController','ParachuteController','MobileControls']
-all_source='\n'.join(p.read_text(errors='replace') for p in (ROOT/'Assets/Scripts').rglob('*.cs'))
-for cls in required:
-    check(f'{cls} source exists', bool(re.search(r'\b(class|enum|struct)\s+'+re.escape(cls)+r'\b', all_source)))
-check('Bootstrap creates login flow', 'new GameObject("BR_Flow").AddComponent<BRGameBootstrap>()' in (ROOT/'Assets/Scripts/RuntimeBootstrap.cs').read_text())
-check('Bootstrap creates runtime world', 'BuildMapProps();' in (ROOT/'Assets/Scripts/RuntimeBootstrap.cs').read_text())
-check('Lobby starts selected mode', 'StartOnlineMatch(mode)' in (ROOT/'Assets/Scripts/Bootstrap/BRGameBootstrap.cs').read_text())
-check('Login uses server authentication', 'api.Login(username, password' in login and 'api.Register(username, password' in login)
-check('Online client uses plain WebSocket package', 'using NativeWebSocket;' in (ROOT/'Assets/Scripts/Network/OnlineGameClient.cs').read_text())
-check('No Socket.IO package in manifest', not any('socket.io' in k.lower() for k in manifest.get('dependencies',{})))
+# ---------- 8. Sem UnityEngine.UI / EventSystems / TMPro ----------
+bad_ui = []
+for f in cs_files():
+    txt = read(f)
+    for banned in ["UnityEngine.UI", "UnityEngine.EventSystems", "TMPro", "using UnityEngine.UI"]:
+        if banned in txt:
+            bad_ui.append(os.path.basename(f) + ":" + banned)
+check("nenhum uso de UnityEngine.UI / EventSystems / TMPro", not bad_ui, str(bad_ui))
 
-# Every C# file has balanced delimiters after removing comments and string literals.
-def strip_cs(s):
-    # Preserve newlines while removing comments and regular/verbatim strings/chars.
-    token=re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.M)
-    return token.sub(lambda m: '\n'*m.group(0).count('\n'), s)
-csfiles=list((ROOT/'Assets/Scripts').rglob('*.cs'))
-for p in csfiles:
-    clean=strip_cs(p.read_text(errors='replace'))
-    ok=True
-    for left,right in [('(',')'),('[',']'),('{','}')]:
-        depth=0
-        for ch in clean:
-            if ch==left: depth+=1
-            elif ch==right:
-                depth-=1
-                if depth<0: ok=False; break
-        if depth!=0: ok=False
-    check(f'C# delimiters balanced: {p.relative_to(ROOT)}',ok)
+# ---------- 9. Shader.Find: so no helper, com checagem; zero new Material(Shader.Find ----------
+danger = []
+shader_find_files = []
+for f in cs_files():
+    txt = read(f)
+    if "new Material(Shader.Find" in txt:
+        danger.append(os.path.basename(f))
+    if "Shader.Find" in txt:
+        shader_find_files.append(os.path.basename(f))
+check("zero ocorrencias de 'new Material(Shader.Find' sem checagem", not danger, str(danger))
+check("Shader.Find so em FF25Materials.cs",
+      shader_find_files == ["FF25Materials.cs"], str(shader_find_files))
+helper = read(os.path.join(ROOT, "Assets/Scripts/UI/FF25Materials.cs"))
+null_checks = helper.count("if (s == null)") + helper.count("if (s != null)")
+check("FF25Materials checa null em todos os Shader.Find",
+      null_checks >= 6 and "return null" in helper,
+      "checagens de null encontradas: %d" % null_checks)
 
-# All MonoBehaviour script GUIDs in the scene resolve to a .meta in project.
-meta_guids={re.search(r'guid:\s*(\w+)', p.read_text(errors='replace')).group(1):p for p in (ROOT/'Assets').rglob('*.cs.meta') if re.search(r'guid:\s*(\w+)', p.read_text(errors='replace'))}
-scene_guids=re.findall(r'm_Script: \{fileID: 11500000, guid: ([0-9a-f]+), type: 3\}', scene)
-for g in set(scene_guids):
-    check(f'Scene script GUID resolves: {g}', g in meta_guids)
+# ---------- 10. OnGUI nas telas BR ----------
+for name in ["BRLoginScreen.cs", "BRMainLobby.cs", "BRRuntimeHUD.cs"]:
+    p = None
+    for f in cs_files():
+        if f.endswith(name):
+            p = f
+    check("OnGUI presente em " + name, p is not None and "void OnGUI()" in read(p))
 
-passed=sum(1 for _,ok,_ in checks if ok); failed=len(checks)-passed
-for name,ok,detail in checks:
-    print(('PASS' if ok else 'FAIL')+' | '+name+((' | '+detail) if detail else ''))
-print(f'\nRESULT: {passed} PASS, {failed} FAIL, {len(checks)} checks')
-sys.exit(1 if failed else 0)
+# ---------- 11. .meta para cada arquivo em Assets ----------
+missing_meta = []
+bad_guid = []
+guids_seen = {}
+for base, _dirs, files in os.walk(os.path.join(ROOT, "Assets")):
+    for fn in sorted(files):
+        if fn.endswith(".meta"):
+            continue
+        full = os.path.join(base, fn)
+        meta = full + ".meta"
+        if not os.path.isfile(meta):
+            missing_meta.append(os.path.relpath(full, ROOT))
+            continue
+        m = re.search(r"guid:\s*([0-9a-f]{32})\b", read(meta))
+        if not m:
+            bad_guid.append(os.path.relpath(meta, ROOT) + " (sem guid 32 hex)")
+        else:
+            g = m.group(1)
+            if g in guids_seen:
+                bad_guid.append(os.path.relpath(meta, ROOT) + " (guid duplicado de " + guids_seen[g] + ")")
+            guids_seen[g] = os.path.relpath(meta, ROOT)
+check("todo arquivo em Assets/ tem .meta", not missing_meta, str(missing_meta))
+check(".meta com GUID unico de 32 hex", not bad_guid, str(bad_guid))
+
+# ---------- 12. Equilibrio de chaves/parenteeses/colchetes nos .cs ----------
+def balanced(text):
+    stack = []
+    pairs = {")": "(", "]": "[", "}": "{"}
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        if c == '"' or c == "'":
+            quote = c
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                if quote == '"' and text[i] == "\n":
+                    break
+                i += 1
+            continue
+        if c in "([{":
+            stack.append(c)
+        elif c in ")]}":
+            if not stack or stack[-1] != pairs[c]:
+                return False, "fechamento inesperado %r na pos %d" % (c, i)
+            stack.pop()
+        i += 1
+    if stack:
+        return False, "abertos sem fechar: " + "".join(stack)
+    return True, ""
+
+
+unbalanced = []
+for f in cs_files():
+    ok, detail = balanced(read(f))
+    if not ok:
+        unbalanced.append(os.path.basename(f) + ": " + detail)
+check("chaves/parenteeses/colchetes balanceados em todos os .cs", not unbalanced, str(unbalanced))
+
+# ---------- 13. Referencias cruzadas basicas ----------
+rt = read(os.path.join(ROOT, "Assets/Scripts/RuntimeBootstrap.cs"))
+check("RuntimeBootstrap tem [RuntimeInitializeOnLoadMethod] AutoStart",
+      "RuntimeInitializeOnLoadMethod" in rt and "static void AutoStart" in rt)
+check("RuntimeBootstrap Awake com try/finally (BuildBRFlow sempre)",
+      "try" in rt and "finally" in rt and "BuildBRFlow()" in rt)
+check("RuntimeBootstrap tem EnsureNetwork (cria ApiClient/OnlineGameClient)",
+      "EnsureNetwork()" in rt and "AddComponent<ApiClient>()" in rt and "AddComponent<OnlineGameClient>()" in rt)
+mm = read(os.path.join(ROOT, "Assets/Scripts/Network/MatchManager.cs"))
+check("MatchManager: connectTimeoutSeconds = 25",
+      "connectTimeoutSeconds = 25" in mm)
+check("MatchManager: timeout -> Idle + 'Não foi possível conectar'",
+      "Não foi possível conectar ao servidor. Tente de novo." in mm)
+gm = read(os.path.join(ROOT, "Assets/Scripts/World/GameManager.cs"))
+check("GameManager: guarda contra enemySpawnPoints nulos",
+      "enemySpawnPoints == null" in gm)
+lobby = read(os.path.join(ROOT, "Assets/Scripts/UI/BRMainLobby.cs"))
+check("Lobby: 9 temporadas 2017-2025 presentes",
+      all(str(y) in lobby for y in range(2017, 2026)))
+check("Lobby: camera (0, 3.4, -10.5) FOV 52",
+      "new Vector3(0f, 3.4f, -10.5f)" in lobby and "fieldOfView = 52" in lobby)
+sk = read(os.path.join(ROOT, "Assets/Scripts/UI/SkinCatalog.cs"))
+check("SkinCatalog: 12 itens originais",
+      sk.count("new SkinItemDef(") == 12)
+hud = read(os.path.join(ROOT, "Assets/Scripts/UI/BRRuntimeHUD.cs"))
+check("HUD: painel CONECTANDO + VOLTAR AO LOBBY + VOCE FOI ELIMINADO",
+      "CONECTANDO..." in hud and "VOLTAR AO LOBBY" in hud and "VOCÊ FOI ELIMINADO" in hud)
+
+print()
+print("Resultado: %d PASS, %d FAIL" % (PASS, FAIL))
+if FAILURES:
+    print("Falhas:")
+    for f in FAILURES:
+        print("  - " + f)
+sys.exit(1 if FAIL else 0)

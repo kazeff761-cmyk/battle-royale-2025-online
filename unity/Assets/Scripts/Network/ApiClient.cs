@@ -1,687 +1,513 @@
+// ApiClient — REST do servidor FF 25 via UnityWebRequest.
+// serverUrl padrao: https://battle-royale-2025-online.onrender.com
+// Token salvo em PlayerPrefs (SO o token, NUNCA a senha).
+// Erro de rede: "Sem conexão com o servidor. Tente de novo."
+// Erro do servidor: devolve a mensagem do servidor quando houver.
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Networking;
 
-// ============================================================================
-// BATTLE ROYALE 2025 ONLINE — ApiClient (HTTP REST)
-// UnityWebRequest JSON client for the backend REST API.
-// Base URL: {serverUrl}/api, Bearer token auth.
-// Token is stored in PlayerPrefs under key "br2025_token".
-//
-// CONTRACT (backend): POST /api/auth/register|login {username,password}
-//   -> {token, player:{id,username,displayName,role,diamonds,xp,level,rank,
-//      rankPoints,verified,banned,inventory,equipped}}
-//   GET /api/player/profile ; GET /api/ranking ; GET /api/shop ;
-//   POST /api/shop/buy {itemId} ; GET /api/pass ;
-//   POST /api/matches/create {mode} -> {matchId} ;
-//   GET /api/status {maintenance,announcements,season}.
-// Friends (endpoints assumed from the contract — see unity/CHECKS.md):
-//   GET /api/friends ; POST /api/friends/request {username} ;
-//   POST /api/friends/accept {friendId}.
-// NOTE: the DevKit backend in the zip returns "user" instead of "player" in
-// auth/profile responses. AuthResponse/ProfileResponse below accept BOTH
-// keys, so the client works against either shape.
-// ============================================================================
-
-/// <summary>Player profile exactly as the backend returns it (publicPlayer).</summary>
-[Serializable]
-public class EquippedDto
+public class ProfileDto
 {
-    public string skin;
-    public string personagem;
-    public string arma;
-}
-
-[Serializable]
-public class PlayerProfile
-{
-    public int id;
+    public string id;
     public string username;
     public string displayName;
     public string role;
     public int diamonds;
     public int xp;
     public int level;
+    public int xpToNext;
     public int rankPoints;
     public string rankTier;
     public bool verified;
-    public bool banned;
-    public string banReason;
-    public int kills;
-    public int wins;
-    public int matches;
-    public EquippedDto equipped;
-    public string IdString => id.ToString();
-    public string Rank => rankTier;
-}
-
-[Serializable]
-public class AuthResponse
-{
-    public string token;
-    public PlayerProfile player;
-    public PlayerProfile user; // DevKit backend shape; accepted as fallback.
-
-    public PlayerProfile Profile => player ?? user;
-}
-
-[Serializable]
-public class ProfileResponse
-{
-    public PlayerProfile player;
-    public PlayerProfile user; // DevKit backend shape; accepted as fallback.
-
-    public PlayerProfile Profile => player ?? user;
-}
-
-[Serializable]
-public class RankingEntry
-{
-    public int rank;
-    public string username;
-    public string displayName;
-    public int rankPoints;
-    public string rankTier;
-    public int level;
     public int kills;
     public int wins;
     public int matches;
 }
 
-[Serializable]
-public class RankingResponse
-{
-    public RankingEntry[] ranking;
-    public RankingEntry[] players; // fallback key
-    public RankingEntry[] Entries => ranking ?? players;
-}
-
-[Serializable]
-public class ShopItem
+public class ShopItemDto
 {
     public string id;
     public string name;
-    public string description;
+    public string type;
     public int price;
-    public string type; // "skin" | "weapon" | "emote" | "crate" | ...
-    public string currency; // "diamonds" (default)
+    public string rarity;
 }
 
-[Serializable]
-public class ShopResponse
+public class ShopResult
 {
-    public ShopItem[] items;
-    public ShopItem[] shop; // fallback key
-    public ShopItem[] Items => items ?? shop;
+    public List<ShopItemDto> items = new List<ShopItemDto>();
+    public List<string> owned = new List<string>();
+    public Dictionary<string, string> equipped = new Dictionary<string, string>();
 }
 
-[Serializable]
-public class BuyResponse
-{
-    public bool ok;
-    public string message;
-    public PlayerProfile player;
-    public PlayerProfile user;
-    public PlayerProfile Profile => player ?? user;
-}
-
-[Serializable]
-public class EquipResponse
-{
-    public bool ok;
-    public EquippedDto equipped;
-}
-
-[Serializable]
-public class InventoryResponse
-{
-    public ShopItem[] inventory;
-    public EquippedDto equipped;
-}
-
-[Serializable]
-public class ClaimPassResponse
-{
-    public bool ok;
-    public PassReward reward;
-    public PlayerProfile player;
-    public PlayerProfile user;
-    public PlayerProfile Profile => player ?? user;
-}
-
-[Serializable]
 public class PassReward
 {
     public int level;
-    public string type; // "diamonds" | "item"
+    public string type;
     public int amount;
     public string itemId;
-    public string name;
-    public string seasonId; // só nas recompensas do Hall das Temporadas
-    public int globalLevel; // nível global (1..90) da recompensa no Hall
+    public int globalLevel;
+    public bool claimed;
 }
 
-[Serializable]
-public class BattlePassInfo
-{
-    public int level;
-    public int xp;
-    public PassReward[] rewards;
-    public int[] claimed;
-    public int ClaimedCount => claimed != null ? claimed.Length : 0;
-    public SeasonPassDto[] seasons; // Hall das Temporadas (2017–2025)
-}
-
-/// <summary>Uma temporada do Hall das Temporadas (2017–2025).</summary>
-[Serializable]
 public class SeasonPassDto
 {
     public string id;
     public int year;
     public string name;
     public string theme;
-    public int level; // progresso do jogador na temporada (0..10)
-    public PassReward[] rewards;
-    public int[] claimed;
-    public int ClaimedCount => claimed != null ? claimed.Length : 0;
-
-    public bool IsClaimed(int rewardLevel)
-    {
-        if (claimed == null) return false;
-        foreach (int c in claimed) if (c == rewardLevel) return true;
-        return false;
-    }
+    public int progress;
+    public List<int> claimed = new List<int>();
+    public List<PassReward> rewards = new List<PassReward>();
 }
 
-[Serializable]
-public class CreateMatchResponse
+public class BattlePassInfo
 {
-    public string matchId;
-    public string mode;
+    public int level;
+    public int xp;
+    public int xpToNext;
+    public List<PassReward> rewards = new List<PassReward>();
+    public List<int> claimed = new List<int>();
+    public List<SeasonPassDto> seasons = new List<SeasonPassDto>();
 }
 
-[Serializable]
-public class AnnouncementDto
+public class RankingEntry
 {
-    public int id;
-    public string message;
-    public string createdAt;
-}
-
-[Serializable]
-public class SeasonDto
-{
-    public string id;
-    public string name;
-    public string endsAt;
-}
-
-[Serializable]
-public class ServerStatus
-{
-    public bool maintenance;
-    public string message;
-    public AnnouncementDto[] announcements;
-    public SeasonDto season;
-    public string SeasonName => season != null ? season.name : string.Empty;
-    public string[] AnnouncementTexts
-    {
-        get
-        {
-            if (announcements == null) return new string[0];
-            var texts = new string[announcements.Length];
-            for (int i = 0; i < announcements.Length; i++) texts[i] = announcements[i].message;
-            return texts;
-        }
-    }
-}
-
-[Serializable]
-public class FriendUser
-{
-    public int id;
     public string username;
     public string displayName;
+    public int rankPoints;
+    public int level;
+    public int wins;
+    public int kills;
 }
 
-[Serializable]
-public class FriendEntry
+public class StatusDto
 {
-    public int id; // id da amizade (usado em accept/decline/delete)
-    public FriendUser friend;
-    public string status; // "pending" | "accepted"
-    public string direction; // "incoming" | "outgoing"
-    public string createdAt;
-    public string Username => friend != null ? friend.username : string.Empty;
-    public string DisplayName => friend != null ? friend.displayName : string.Empty;
-}
-
-[Serializable]
-public class FriendsResponse
-{
-    public FriendEntry[] friends;
+    public string season;
+    public bool maintenance;
+    public List<string> announcements = new List<string>();
+    public int playersOnline;
 }
 
 public class ApiClient : MonoBehaviour
 {
-    public const string TokenPlayerPrefsKey = "br2025_token";
+    public const string DefaultServerUrl = "https://battle-royale-2025-online.onrender.com";
+    public const string NoConnectionMessage = "Sem conexão com o servidor. Tente de novo.";
 
-    [Header("Backend")]
-    [Tooltip("Base URL do backend SEM /api no final. Ex.: https://seu-backend.onrender.com (produção) ou http://localhost:3000 (teste local).")]
-    public string serverUrl = "https://battle-royale-2025-online.onrender.com";
-
-    /// <summary>WebSocket base URL derived from serverUrl (http->ws, https->wss).</summary>
-    public string WsUrl
-    {
-        get
-        {
-            if (string.IsNullOrEmpty(serverUrl)) return "ws://localhost:3000";
-            string url = serverUrl.TrimEnd('/');
-            if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            {
-                return "wss://" + url.Substring("https://".Length);
-            }
-            if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-            {
-                return "ws://" + url.Substring("http://".Length);
-            }
-            return url;
-        }
-    }
-
+    public string serverUrl = DefaultServerUrl;
     public string Token { get; private set; }
-    public bool IsLoggedIn => !string.IsNullOrEmpty(Token);
-    public PlayerProfile LastProfile { get; private set; }
+    public string LastError { get; private set; }
 
-    private void Awake()
+    const string TokenKey = "ff25_token";
+
+    void Awake()
     {
-        LoadSavedToken();
+        if (string.IsNullOrEmpty(serverUrl)) serverUrl = DefaultServerUrl;
+        Token = PlayerPrefs.GetString(TokenKey, null);
     }
 
-    // --- Token ---------------------------------------------------------------
-
-    public void LoadSavedToken()
-    {
-        Token = PlayerPrefs.GetString(TokenPlayerPrefsKey, string.Empty);
-        if (string.IsNullOrEmpty(Token)) Token = null;
-    }
-
-    public void SetToken(string token)
-    {
-        Token = token;
-        if (string.IsNullOrEmpty(token))
-        {
-            PlayerPrefs.DeleteKey(TokenPlayerPrefsKey);
-        }
-        else
-        {
-            PlayerPrefs.SetString(TokenPlayerPrefsKey, token);
-        }
-        PlayerPrefs.Save();
-    }
+    public bool IsLoggedIn { get { return !string.IsNullOrEmpty(Token); } }
 
     public void Logout()
     {
-        SetToken(null);
-        LastProfile = null;
+        Token = null;
+        PlayerPrefs.DeleteKey(TokenKey);
+        PlayerPrefs.Save();
     }
 
-    // --- Auth ------------------------------------------------------------------
-
-    /// <summary>Callback: (profile, error). error is null on success.</summary>
-    public void Register(string username, string password, Action<PlayerProfile, string> callback)
+    void SaveToken(string token)
     {
-        StartCoroutine(PostJson<AuthResponse>("/api/auth/register",
-            JsonUtility.ToJson(new AuthRequest { username = username, password = password }),
-            (response, error) => HandleAuth(response, error, callback)));
+        Token = token;
+        if (string.IsNullOrEmpty(token)) PlayerPrefs.DeleteKey(TokenKey);
+        else PlayerPrefs.SetString(TokenKey, token);
+        PlayerPrefs.Save();
     }
 
-    public void Login(string username, string password, Action<PlayerProfile, string> callback)
-    {
-        StartCoroutine(PostJson<AuthResponse>("/api/auth/login",
-            JsonUtility.ToJson(new AuthRequest { username = username, password = password }),
-            (response, error) => HandleAuth(response, error, callback)));
-    }
+    // ---- Chamadas de alto nivel ----
 
-    private void HandleAuth(AuthResponse response, string error, Action<PlayerProfile, string> callback)
+    public void Register(string username, string displayName, string password, Action<bool, string> cb)
     {
-        if (error != null)
+        var body = new Dictionary<string, object>();
+        body["username"] = username;
+        body["displayName"] = displayName;
+        body["password"] = password;
+        StartCoroutine(Request("POST", "/api/auth/register", MiniJson.Serialize(body), (data, err) =>
         {
-            callback?.Invoke(null, error);
-            return;
-        }
-
-        if (response == null || string.IsNullOrEmpty(response.token))
-        {
-            callback?.Invoke(null, "Resposta de login inválida (sem token).");
-            return;
-        }
-
-        SetToken(response.token);
-        LastProfile = response.Profile;
-        callback?.Invoke(LastProfile, null);
-    }
-
-    // --- Player / ranking / shop / pass / status --------------------------------
-
-    /// <summary>GET /api/player/profile. Accepts {player}, {user} or the
-    /// profile fields directly at the top level.</summary>
-    public void GetProfile(Action<PlayerProfile, string> callback)
-    {
-        StartCoroutine(GetRaw("/api/player/profile", (json, error) =>
-        {
-            if (error != null) { callback?.Invoke(null, error); return; }
-            var wrapped = JsonUtility.FromJson<ProfileResponse>(json);
-            PlayerProfile profile = wrapped != null ? wrapped.Profile : null;
-            if (profile == null || profile.id == 0)
-            {
-                // Fallback: profile fields directly at top level.
-                profile = JsonUtility.FromJson<PlayerProfile>(json);
-            }
-            if (profile == null || profile.id == 0)
-            {
-                callback?.Invoke(null, "Perfil inválido.");
-                return;
-            }
-            LastProfile = profile;
-            callback?.Invoke(profile, null);
+            if (err != null) { if (cb != null) cb(false, err); return; }
+            string token = MiniJson.GetString(data, "token");
+            if (string.IsNullOrEmpty(token)) { if (cb != null) cb(false, "Resposta inválida do servidor."); return; }
+            SaveToken(token);
+            if (cb != null) cb(true, null);
         }));
     }
 
-    public void GetRanking(Action<RankingEntry[], string> callback)
+    public void Login(string username, string password, Action<bool, string> cb)
     {
-        StartCoroutine(GetJson<RankingResponse>("/api/ranking",
-            (r, e) => callback?.Invoke(e == null ? r.Entries : null, e)));
-    }
-
-    public void GetShop(Action<ShopItem[], string> callback)
-    {
-        StartCoroutine(GetJson<ShopResponse>("/api/shop",
-            (r, e) => callback?.Invoke(e == null ? r.Items : null, e)));
-    }
-
-    public void BuyItem(string itemId, Action<PlayerProfile, string> callback)
-    {
-        StartCoroutine(PostJson<BuyResponse>("/api/shop/buy",
-            JsonUtility.ToJson(new BuyRequest { itemId = itemId }),
-            (response, error) =>
-            {
-                if (error != null) { callback?.Invoke(null, error); return; }
-                if (response != null && response.Profile != null)
-                {
-                    LastProfile = response.Profile;
-                    callback?.Invoke(LastProfile, null);
-                }
-                else
-                {
-                    // Purchase accepted but no profile returned: refresh it.
-                    GetProfile(callback);
-                }
-            }));
-    }
-
-    public void GetPass(Action<BattlePassInfo, string> callback)
-    {
-        StartCoroutine(GetJson<BattlePassInfo>("/api/pass", callback));
-    }
-
-    /// <summary>POST /api/pass/claim {level} — resgata a recompensa do nível.</summary>
-    public void ClaimPassReward(int level, Action<PlayerProfile, string> callback)
-    {
-        ClaimPass(JsonUtility.ToJson(new ClaimPassRequest { level = level }), callback);
-    }
-
-    /// <summary>POST /api/pass/claim {seasonId, level} — resgata a recompensa
-    /// de um nível de uma temporada do Hall das Temporadas.</summary>
-    public void ClaimSeasonPassReward(string seasonId, int level, Action<PlayerProfile, string> callback)
-    {
-        ClaimPass(JsonUtility.ToJson(new ClaimSeasonPassRequest { seasonId = seasonId, level = level }), callback);
-    }
-
-    private void ClaimPass(string json, Action<PlayerProfile, string> callback)
-    {
-        StartCoroutine(PostJson<ClaimPassResponse>("/api/pass/claim", json,
-            (response, error) =>
-            {
-                if (error != null) { callback?.Invoke(null, error); return; }
-                if (response != null && response.Profile != null)
-                {
-                    LastProfile = response.Profile;
-                    callback?.Invoke(LastProfile, null);
-                }
-                else
-                {
-                    // Recompensa aceita mas sem perfil: atualiza o perfil.
-                    GetProfile(callback);
-                }
-            }));
-    }
-
-    /// <summary>GET /api/player/inventory — itens que o jogador possui + equipados.</summary>
-    public void GetInventory(Action<ShopItem[], EquippedDto, string> callback)
-    {
-        StartCoroutine(GetJson<InventoryResponse>("/api/player/inventory",
-            (response, error) =>
-            {
-                if (error != null) { callback?.Invoke(null, null, error); return; }
-                callback?.Invoke(response != null ? response.inventory : null,
-                    response != null ? response.equipped : null, null);
-            }));
-    }
-
-    /// <summary>POST /api/player/equip {itemId, slot} — slot: skin | personagem | arma.</summary>
-    public void EquipItem(string itemId, string slot, Action<EquippedDto, string> callback)
-    {
-        StartCoroutine(PostJson<EquipResponse>("/api/player/equip",
-            JsonUtility.ToJson(new EquipRequest { itemId = itemId, slot = slot }),
-            (response, error) =>
-            {
-                if (error != null) { callback?.Invoke(null, error); return; }
-                callback?.Invoke(response != null ? response.equipped : null, null);
-            }));
-    }
-
-    public void CreateMatch(string mode, Action<string, string> callback)
-    {
-        StartCoroutine(PostJson<CreateMatchResponse>("/api/matches/create",
-            JsonUtility.ToJson(new CreateMatchRequest { mode = mode }),
-            (response, error) =>
-            {
-                if (error != null) { callback?.Invoke(null, error); return; }
-                if (response == null || string.IsNullOrEmpty(response.matchId))
-                {
-                    callback?.Invoke(null, "Servidor não devolveu matchId.");
-                    return;
-                }
-                callback?.Invoke(response.matchId, null);
-            }));
-    }
-
-    public void GetStatus(Action<ServerStatus, string> callback)
-    {
-        StartCoroutine(GetJson<ServerStatus>("/api/status", callback));
-    }
-
-    // --- Friends (endpoints assumed — see CHECKS.md) ---------------------------
-
-    public void GetFriends(Action<FriendsResponse, string> callback)
-    {
-        StartCoroutine(GetJson<FriendsResponse>("/api/friends", callback));
-    }
-
-    public void SendFriendRequest(string username, Action<bool, string> callback)
-    {
-        StartCoroutine(PostJson<GenericOkResponse>("/api/friends/request",
-            JsonUtility.ToJson(new FriendRequestBody { username = username }),
-            (response, error) => callback?.Invoke(error == null, error)));
-    }
-
-    public void AcceptFriend(int friendshipId, Action<bool, string> callback)
-    {
-        StartCoroutine(PostJson<GenericOkResponse>("/api/friends/" + friendshipId + "/accept",
-            "{}",
-            (response, error) => callback?.Invoke(error == null, error)));
-    }
-
-    public void DeclineFriend(int friendshipId, Action<bool, string> callback)
-    {
-        StartCoroutine(PostJson<GenericOkResponse>("/api/friends/" + friendshipId + "/decline",
-            "{}",
-            (response, error) => callback?.Invoke(error == null, error)));
-    }
-
-    public void RemoveFriend(int friendshipId, Action<bool, string> callback)
-    {
-        StartCoroutine(DeleteJson<GenericOkResponse>("/api/friends/" + friendshipId,
-            (response, error) => callback?.Invoke(error == null, error)));
-    }
-
-    // --- HTTP plumbing ---------------------------------------------------------
-
-    private IEnumerator GetJson<T>(string path, Action<T, string> callback) where T : class
-    {
-        yield return GetRaw(path, (json, error) =>
+        var body = new Dictionary<string, object>();
+        body["username"] = username;
+        body["password"] = password;
+        StartCoroutine(Request("POST", "/api/auth/login", MiniJson.Serialize(body), (data, err) =>
         {
-            if (error != null) { callback?.Invoke(null, error); return; }
-            T result = null;
-            try { result = JsonUtility.FromJson<T>(json); }
-            catch (Exception ex) { callback?.Invoke(null, "JSON inválido: " + ex.Message); return; }
-            callback?.Invoke(result, null);
-        });
+            if (err != null) { if (cb != null) cb(false, err); return; }
+            string token = MiniJson.GetString(data, "token");
+            if (string.IsNullOrEmpty(token)) { if (cb != null) cb(false, "Resposta inválida do servidor."); return; }
+            SaveToken(token);
+            if (cb != null) cb(true, null);
+        }));
     }
 
-    private IEnumerator GetRaw(string path, Action<string, string> callback)
+    public void GetProfile(Action<ProfileDto, string> cb)
+    {
+        StartCoroutine(Request("GET", "/api/player/profile", null, (data, err) =>
+        {
+            if (err != null) { if (cb != null) cb(null, err); return; }
+            if (cb != null) cb(ParseProfile(data), null);
+        }));
+    }
+
+    public void GetShop(Action<ShopResult, string> cb)
+    {
+        StartCoroutine(Request("GET", "/api/shop", null, (data, err) =>
+        {
+            if (err != null) { if (cb != null) cb(null, err); return; }
+            var result = new ShopResult();
+            var items = MiniJson.GetArray(data, "items");
+            if (items != null)
+            {
+                foreach (var raw in items)
+                {
+                    var d = raw as Dictionary<string, object>;
+                    if (d == null) continue;
+                    result.items.Add(new ShopItemDto
+                    {
+                        id = MiniJson.GetString(d, "id"),
+                        name = MiniJson.GetString(d, "name"),
+                        type = MiniJson.GetString(d, "type"),
+                        price = MiniJson.GetInt(d, "price"),
+                        rarity = MiniJson.GetString(d, "rarity")
+                    });
+                }
+            }
+            var owned = MiniJson.GetArray(data, "owned");
+            if (owned != null)
+                foreach (var o in owned) if (o != null) result.owned.Add(o.ToString());
+            var eq = MiniJson.GetObject(data, "equipped");
+            if (eq != null)
+                foreach (var kv in eq) result.equipped[kv.Key] = kv.Value != null ? kv.Value.ToString() : null;
+            if (cb != null) cb(result, null);
+        }));
+    }
+
+    public void BuyItem(string itemId, Action<bool, string> cb)
+    {
+        var body = new Dictionary<string, object>();
+        body["itemId"] = itemId;
+        StartCoroutine(Request("POST", "/api/shop/buy", MiniJson.Serialize(body), (data, err) =>
+        {
+            if (cb != null) cb(err == null, err);
+        }));
+    }
+
+    public void EquipItem(string itemId, Action<bool, string> cb)
+    {
+        var body = new Dictionary<string, object>();
+        body["itemId"] = itemId;
+        StartCoroutine(Request("POST", "/api/player/equip", MiniJson.Serialize(body), (data, err) =>
+        {
+            if (cb != null) cb(err == null, err);
+        }));
+    }
+
+    public void GetInventory(Action<List<string>, string> cb)
+    {
+        StartCoroutine(Request("GET", "/api/player/inventory", null, (data, err) =>
+        {
+            if (err != null) { if (cb != null) cb(null, err); return; }
+            var owned = new List<string>();
+            var arr = MiniJson.GetArray(data, "owned");
+            if (arr == null) arr = MiniJson.GetArray(data, "items");
+            if (arr != null)
+            {
+                foreach (var o in arr)
+                {
+                    var d = o as Dictionary<string, object>;
+                    if (d != null) { string id = MiniJson.GetString(d, "id"); if (!string.IsNullOrEmpty(id)) owned.Add(id); }
+                    else if (o != null) owned.Add(o.ToString());
+                }
+            }
+            if (cb != null) cb(owned, null);
+        }));
+    }
+
+    public void GetPass(Action<BattlePassInfo, string> cb)
+    {
+        StartCoroutine(Request("GET", "/api/pass", null, (data, err) =>
+        {
+            if (err != null) { if (cb != null) cb(null, err); return; }
+            if (cb != null) cb(ParsePass(data), null);
+        }));
+    }
+
+    public void ClaimPassReward(string seasonId, int level, Action<bool, string> cb)
+    {
+        var body = new Dictionary<string, object>();
+        if (!string.IsNullOrEmpty(seasonId)) body["seasonId"] = seasonId;
+        body["level"] = level;
+        StartCoroutine(Request("POST", "/api/pass/claim", MiniJson.Serialize(body), (data, err) =>
+        {
+            if (cb != null) cb(err == null, err);
+        }));
+    }
+
+    public void ClaimSeasonPassReward(string seasonId, int level, Action<bool, string> cb)
+    {
+        ClaimPassReward(seasonId, level, cb);
+    }
+
+    public void GetRanking(Action<List<RankingEntry>, string> cb)
+    {
+        StartCoroutine(Request("GET", "/api/ranking?limit=50", null, (data, err) =>
+        {
+            if (err != null) { if (cb != null) cb(null, err); return; }
+            var list = new List<RankingEntry>();
+            var arr = MiniJson.GetArray(data, "ranking");
+            if (arr == null) arr = MiniJson.GetArray(data, "players");
+            if (arr != null)
+            {
+                foreach (var raw in arr)
+                {
+                    var d = raw as Dictionary<string, object>;
+                    if (d == null) continue;
+                    list.Add(new RankingEntry
+                    {
+                        username = MiniJson.GetString(d, "username"),
+                        displayName = MiniJson.GetString(d, "displayName"),
+                        rankPoints = MiniJson.GetInt(d, "rankPoints"),
+                        level = MiniJson.GetInt(d, "level"),
+                        wins = MiniJson.GetInt(d, "wins"),
+                        kills = MiniJson.GetInt(d, "kills")
+                    });
+                }
+            }
+            if (cb != null) cb(list, null);
+        }));
+    }
+
+    public void GetFriends(Action<List<string>, string> cb)
+    {
+        StartCoroutine(Request("GET", "/api/friends", null, (data, err) =>
+        {
+            if (err != null) { if (cb != null) cb(null, err); return; }
+            var list = new List<string>();
+            var arr = MiniJson.GetArray(data, "friends");
+            if (arr != null)
+            {
+                foreach (var o in arr)
+                {
+                    var d = o as Dictionary<string, object>;
+                    if (d != null) { string u = MiniJson.GetString(d, "username"); if (!string.IsNullOrEmpty(u)) list.Add(u); }
+                    else if (o != null) list.Add(o.ToString());
+                }
+            }
+            if (cb != null) cb(list, null);
+        }));
+    }
+
+    public void RequestFriend(string username, Action<bool, string> cb)
+    {
+        var body = new Dictionary<string, object>();
+        body["username"] = username;
+        StartCoroutine(Request("POST", "/api/friends/request", MiniJson.Serialize(body), (data, err) =>
+        {
+            if (cb != null) cb(err == null, err);
+        }));
+    }
+
+    public void GetStatus(Action<StatusDto, string> cb)
+    {
+        StartCoroutine(Request("GET", "/api/status", null, (data, err) =>
+        {
+            if (err != null) { if (cb != null) cb(null, err); return; }
+            var st = new StatusDto();
+            st.season = MiniJson.GetString(data, "season");
+            st.maintenance = MiniJson.GetBool(data, "maintenance", false);
+            st.playersOnline = MiniJson.GetInt(data, "playersOnline");
+            var ann = MiniJson.GetArray(data, "announcements");
+            if (ann != null)
+                foreach (var a in ann) if (a != null) st.announcements.Add(a.ToString());
+            if (cb != null) cb(st, null);
+        }));
+    }
+
+    public void CreateMatch(string mode, Action<string, string> cb)
+    {
+        var body = new Dictionary<string, object>();
+        body["mode"] = string.IsNullOrEmpty(mode) ? "solo" : mode;
+        StartCoroutine(Request("POST", "/api/matches/create", MiniJson.Serialize(body), (data, err) =>
+        {
+            if (err != null) { if (cb != null) cb(null, err); return; }
+            string matchId = MiniJson.GetString(data, "matchId");
+            if (string.IsNullOrEmpty(matchId)) { if (cb != null) cb(null, "Resposta inválida do servidor."); return; }
+            if (cb != null) cb(matchId, null);
+        }));
+    }
+
+    // ---- Parsing ----
+
+    static ProfileDto ParseProfile(Dictionary<string, object> data)
+    {
+        if (data == null) return null;
+        return new ProfileDto
+        {
+            id = MiniJson.GetString(data, "id"),
+            username = MiniJson.GetString(data, "username"),
+            displayName = MiniJson.GetString(data, "displayName"),
+            role = MiniJson.GetString(data, "role"),
+            diamonds = MiniJson.GetInt(data, "diamonds"),
+            xp = MiniJson.GetInt(data, "xp"),
+            level = MiniJson.GetInt(data, "level"),
+            xpToNext = MiniJson.GetInt(data, "xpToNext"),
+            rankPoints = MiniJson.GetInt(data, "rankPoints"),
+            rankTier = MiniJson.GetString(data, "rankTier"),
+            verified = MiniJson.GetBool(data, "verified", false),
+            kills = MiniJson.GetInt(data, "kills"),
+            wins = MiniJson.GetInt(data, "wins"),
+            matches = MiniJson.GetInt(data, "matches")
+        };
+    }
+
+    static PassReward ParseReward(Dictionary<string, object> d)
+    {
+        return new PassReward
+        {
+            level = MiniJson.GetInt(d, "level"),
+            type = MiniJson.GetString(d, "type"),
+            amount = MiniJson.GetInt(d, "amount"),
+            itemId = MiniJson.GetString(d, "itemId"),
+            globalLevel = MiniJson.GetInt(d, "globalLevel"),
+            claimed = MiniJson.GetBool(d, "claimed", false)
+        };
+    }
+
+    static List<int> ParseIntList(List<object> arr)
+    {
+        var list = new List<int>();
+        if (arr == null) return list;
+        foreach (var o in arr)
+        {
+            if (o is double) list.Add((int)(double)o);
+            else { int n; if (int.TryParse(o != null ? o.ToString() : "", out n)) list.Add(n); }
+        }
+        return list;
+    }
+
+    static BattlePassInfo ParsePass(Dictionary<string, object> data)
+    {
+        var info = new BattlePassInfo();
+        if (data == null) return info;
+        info.level = MiniJson.GetInt(data, "level");
+        info.xp = MiniJson.GetInt(data, "xp");
+        info.xpToNext = MiniJson.GetInt(data, "xpToNext");
+        info.claimed = ParseIntList(MiniJson.GetArray(data, "claimed"));
+        var rewards = MiniJson.GetArray(data, "rewards");
+        if (rewards != null)
+            foreach (var raw in rewards)
+            {
+                var d = raw as Dictionary<string, object>;
+                if (d != null) info.rewards.Add(ParseReward(d));
+            }
+        var seasons = MiniJson.GetArray(data, "seasons");
+        if (seasons != null)
+        {
+            foreach (var raw in seasons)
+            {
+                var d = raw as Dictionary<string, object>;
+                if (d == null) continue;
+                var s = new SeasonPassDto
+                {
+                    id = MiniJson.GetString(d, "id"),
+                    year = MiniJson.GetInt(d, "year"),
+                    name = MiniJson.GetString(d, "name"),
+                    theme = MiniJson.GetString(d, "theme"),
+                    progress = MiniJson.GetInt(d, "progress"),
+                    claimed = ParseIntList(MiniJson.GetArray(d, "claimed"))
+                };
+                var sr = MiniJson.GetArray(d, "rewards");
+                if (sr != null)
+                    foreach (var rraw in sr)
+                    {
+                        var rd = rraw as Dictionary<string, object>;
+                        if (rd != null) s.rewards.Add(ParseReward(rd));
+                    }
+                info.seasons.Add(s);
+            }
+        }
+        return info;
+    }
+
+    // ---- Transporte ----
+
+    IEnumerator Request(string method, string path, string bodyJson, Action<Dictionary<string, object>, string> cb)
     {
         string url = serverUrl.TrimEnd('/') + path;
-        using (UnityWebRequest request = UnityWebRequest.Get(url))
+        UnityWebRequest req;
+        if (method == "GET")
         {
-            AddAuthHeader(request);
-            yield return request.SendWebRequest();
-            callback?.Invoke(request.downloadHandler.text, ReadError(request));
+            req = UnityWebRequest.Get(url);
         }
-    }
-
-    private IEnumerator PostJson<T>(string path, string jsonBody, Action<T, string> callback) where T : class
-    {
-        string url = serverUrl.TrimEnd('/') + path;
-        byte[] body = System.Text.Encoding.UTF8.GetBytes(jsonBody);
-        using (UnityWebRequest request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST))
+        else
         {
-            request.uploadHandler = new UploadHandlerRaw(body);
-            request.downloadHandler = new DownloadHandlerBuffer();
-            request.SetRequestHeader("Content-Type", "application/json");
-            AddAuthHeader(request);
-            yield return request.SendWebRequest();
-
-            string error = ReadError(request);
-            if (error != null) { callback?.Invoke(null, error); yield break; }
-            T result = null;
-            try { result = JsonUtility.FromJson<T>(request.downloadHandler.text); }
-            catch (Exception ex) { callback?.Invoke(null, "JSON inválido: " + ex.Message); yield break; }
-            callback?.Invoke(result, null);
+            req = new UnityWebRequest(url, method);
+            if (!string.IsNullOrEmpty(bodyJson))
+            {
+                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(bodyJson);
+                req.uploadHandler = new UploadHandlerRaw(bytes);
+            }
+            req.downloadHandler = new DownloadHandlerBuffer();
         }
-    }
-
-    private IEnumerator DeleteJson<T>(string path, Action<T, string> callback) where T : class
-    {
-        string url = serverUrl.TrimEnd('/') + path;
-        using (UnityWebRequest request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbDELETE))
-        {
-            request.downloadHandler = new DownloadHandlerBuffer();
-            AddAuthHeader(request);
-            yield return request.SendWebRequest();
-
-            string error = ReadError(request);
-            if (error != null) { callback?.Invoke(null, error); yield break; }
-            T result = null;
-            try { result = JsonUtility.FromJson<T>(request.downloadHandler.text); }
-            catch (Exception ex) { callback?.Invoke(null, "JSON inválido: " + ex.Message); yield break; }
-            callback?.Invoke(result, null);
-        }
-    }
-
-    private void AddAuthHeader(UnityWebRequest request)
-    {
+        req.SetRequestHeader("Content-Type", "application/json");
         if (!string.IsNullOrEmpty(Token))
-        {
-            request.SetRequestHeader("Authorization", "Bearer " + Token);
-        }
-    }
+            req.SetRequestHeader("Authorization", "Bearer " + Token);
+        req.timeout = 20;
 
-    private static string ReadError(UnityWebRequest request)
-    {
-        if (request.result == UnityWebRequest.Result.Success)
-        {
-            return null;
-        }
+        yield return req.SendWebRequest();
 
-        // Prefere a mensagem legível do servidor ("Usuário ou senha inválidos.")
-        // ao código do erro ("invalid_credentials").
-        string serverMessage = MiniJson.GetString(request.downloadHandler.text ?? string.Empty, "message");
-        if (string.IsNullOrEmpty(serverMessage))
+        if (req.result == UnityWebRequest.Result.ConnectionError || req.result == UnityWebRequest.Result.DataProcessingError)
         {
-            serverMessage = MiniJson.GetString(request.downloadHandler.text ?? string.Empty, "error");
+            LastError = NoConnectionMessage;
+            if (cb != null) cb(null, NoConnectionMessage);
+            yield break;
         }
 
-        if (!string.IsNullOrEmpty(serverMessage))
+        string text = req.downloadHandler != null ? req.downloadHandler.text : "";
+        Dictionary<string, object> data = null;
+        if (!string.IsNullOrEmpty(text))
         {
-            return serverMessage;
+            try { data = MiniJson.ParseObject(text); } catch { data = null; }
         }
 
-        return $"HTTP {(int)request.responseCode} — {request.error}";
-    }
+        if (req.result == UnityWebRequest.Result.ProtocolError)
+        {
+            string msg = null;
+            if (data != null)
+            {
+                msg = MiniJson.GetString(data, "message");
+                if (string.IsNullOrEmpty(msg)) msg = MiniJson.GetString(data, "error");
+            }
+            if (string.IsNullOrEmpty(msg))
+            {
+                if (req.responseCode == 401) msg = "Usuário ou senha inválidos.";
+                else msg = "Erro do servidor (" + req.responseCode + ").";
+            }
+            LastError = msg;
+            if (cb != null) cb(null, msg);
+            yield break;
+        }
 
-    // --- Request bodies (JsonUtility needs serializable classes) ---------------
-
-    [Serializable]
-    private class AuthRequest
-    {
-        public string username;
-        public string password;
-    }
-
-    [Serializable]
-    private class BuyRequest
-    {
-        public string itemId;
-    }
-
-    [Serializable]
-    private class EquipRequest
-    {
-        public string itemId;
-        public string slot;
-    }
-
-    [Serializable]
-    private class ClaimPassRequest
-    {
-        public int level;
-    }
-
-    [Serializable]
-    private class ClaimSeasonPassRequest
-    {
-        public string seasonId;
-        public int level;
-    }
-
-    [Serializable]
-    private class CreateMatchRequest
-    {
-        public string mode;
-    }
-
-    [Serializable]
-    private class FriendRequestBody
-    {
-        public string username;
-    }
-
-    [Serializable]
-    private class GenericOkResponse
-    {
-        public bool ok;
+        LastError = null;
+        if (cb != null) cb(data, null);
     }
 }

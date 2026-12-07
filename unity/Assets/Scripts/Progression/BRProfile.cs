@@ -1,116 +1,143 @@
+// BRProfile — espelha o perfil do SERVIDOR (nome, diamantes, patente,
+// nivel, verificado, itens possuidos, equipados, kills/wins/matches).
+// Sem economia local falsa: tudo vem de GET /api/player/profile,
+// GET /api/shop e GET /api/player/inventory.
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
-// ============================================================================
-// FF 25 — BRProfile (perfil do jogador, espelho do SERVIDOR)
-// Adaptado do protótipo offline: NÃO há mais economia local. Nome, diamantes,
-// rank, nível, selo verificado, itens possuídos e skin equipada vêm do
-// backend (ApiClient) e são preenchidos após o login. Nada aqui é usado
-// para comprar nada sem passar pelos endpoints reais.
-// ============================================================================
 public class BRProfile : MonoBehaviour
 {
-    public static BRProfile Instance { get; private set; }
+    public string id;
+    public string username;
+    public string displayName;
+    public string role;
+    public int diamonds;
+    public int xp;
+    public int level;
+    public int xpToNext;
+    public int rankPoints;
+    public string rankTier;
+    public bool verified;
+    public int kills;
+    public int wins;
+    public int matches;
 
-    /// <summary>Perfil devolvido pelo servidor (null antes do login).</summary>
-    public PlayerProfile Profile { get; private set; }
+    public List<string> ownedItems = new List<string>();
+    public Dictionary<string, string> equipped = new Dictionary<string, string>();
 
-    /// <summary>Itens que o jogador possui no servidor (null até carregar).</summary>
-    public ShopItem[] OwnedItems { get; private set; }
+    public bool Loaded { get; private set; }
 
-    public bool HasProfile => Profile != null;
-    public string Username => Profile != null ? Profile.username : string.Empty;
-    public string DisplayName => Profile != null
-        ? (string.IsNullOrEmpty(Profile.displayName) ? Profile.username : Profile.displayName)
-        : "Jogador";
-    public int Diamonds => Profile != null ? Profile.diamonds : 0;
-    public int Xp => Profile != null ? Profile.xp : 0;
-    public int Level => Profile != null ? Profile.level : 1;
-    public string RankTier => Profile != null ? Profile.Rank : "Bronze III";
-    public int RankPoints => Profile != null ? Profile.rankPoints : 0;
-    public bool Verified => Profile != null && Profile.verified;
-    public int Kills => Profile != null ? Profile.kills : 0;
-    public int Wins => Profile != null ? Profile.wins : 0;
-    public int Matches => Profile != null ? Profile.matches : 0;
-    public EquippedDto Equipped => Profile != null ? Profile.equipped : null;
-
-    /// <summary>Cor do corpo do jogador a partir da skin/personagem equipada no servidor.</summary>
-    public Color CurrentSkinColor => SkinCatalog.ColorForEquipped(Equipped);
-
-    /// <summary>Nome do item equipado num slot ("skin" | "personagem" | "arma").</summary>
-    public string EquippedName(string slot)
+    public string EquippedSkinId
     {
-        if (Equipped == null) return "-";
-        string id = slot == "skin" ? Equipped.skin
-            : slot == "personagem" ? Equipped.personagem
-            : slot == "arma" ? Equipped.arma : null;
-        SkinDef def = SkinCatalog.Find(id);
-        return def != null ? def.name : "-";
-    }
-
-    private void Awake()
-    {
-        if (Instance != null && Instance != this)
+        get
         {
-            Destroy(gameObject);
-            return;
+            string v;
+            if (equipped != null && equipped.TryGetValue("skin", out v)) return v;
+            return null;
         }
-        Instance = this;
-        DontDestroyOnLoad(gameObject);
     }
 
-    /// <summary>Preenche o espelho com o perfil devolvido pelo servidor.</summary>
-    public void ApplyProfile(PlayerProfile profile)
+    public string EquippedPersonagemId
     {
-        Profile = profile;
-    }
-
-    /// <summary>Limpa o perfil (logout).</summary>
-    public void Clear()
-    {
-        Profile = null;
-        OwnedItems = null;
-    }
-
-    /// <summary>True se o jogador possui o item no servidor.</summary>
-    public bool OwnsItem(string itemId)
-    {
-        if (string.IsNullOrEmpty(itemId) || OwnedItems == null) return false;
-        foreach (ShopItem item in OwnedItems)
+        get
         {
-            if (item != null && item.id == itemId) return true;
+            string v;
+            if (equipped != null && equipped.TryGetValue("personagem", out v)) return v;
+            return null;
         }
+    }
+
+    public string EquippedArmaId
+    {
+        get
+        {
+            string v;
+            if (equipped != null && equipped.TryGetValue("arma", out v)) return v;
+            return null;
+        }
+    }
+
+    public void RefreshFrom(ProfileDto dto)
+    {
+        if (dto == null) return;
+        id = dto.id;
+        username = dto.username;
+        displayName = dto.displayName;
+        role = dto.role;
+        diamonds = dto.diamonds;
+        xp = dto.xp;
+        level = dto.level;
+        xpToNext = dto.xpToNext;
+        rankPoints = dto.rankPoints;
+        rankTier = dto.rankTier;
+        verified = dto.verified;
+        kills = dto.kills;
+        wins = dto.wins;
+        matches = dto.matches;
+        Loaded = true;
+    }
+
+    public void RefreshFrom(ShopResult shop)
+    {
+        if (shop == null) return;
+        ownedItems = shop.owned ?? new List<string>();
+        equipped = shop.equipped ?? new Dictionary<string, string>();
+    }
+
+    public bool Owns(string itemId)
+    {
+        return !string.IsNullOrEmpty(itemId) && ownedItems != null && ownedItems.Contains(itemId);
+    }
+
+    public bool IsEquipped(string itemId)
+    {
+        if (string.IsNullOrEmpty(itemId) || equipped == null) return false;
+        foreach (var kv in equipped)
+            if (kv.Value == itemId) return true;
         return false;
     }
 
-    /// <summary>True se o item está equipado no servidor.</summary>
-    public bool IsEquipped(string itemId)
+    // Cor da skin vem do SkinCatalog pelo item equipado.
+    public Color SkinColor(Color fallback)
     {
-        if (string.IsNullOrEmpty(itemId) || Equipped == null) return false;
-        return Equipped.skin == itemId || Equipped.personagem == itemId || Equipped.arma == itemId;
+        string skinId = EquippedSkinId;
+        if (string.IsNullOrEmpty(skinId)) skinId = EquippedPersonagemId;
+        return SkinCatalog.ColorFor(skinId, fallback);
     }
 
-    /// <summary>Recarrega o inventário no servidor. done recebe null ou a mensagem de erro.</summary>
-    public void RefreshInventory(ApiClient api, Action<string> done)
+    public void ApplySkinTo(GameObject player)
     {
-        if (api == null)
+        if (player == null) return;
+        string skinId = EquippedSkinId;
+        if (string.IsNullOrEmpty(skinId)) skinId = EquippedPersonagemId;
+        if (!string.IsNullOrEmpty(skinId))
+            SkinCatalog.ApplyToPlayer(player, skinId);
+    }
+
+    public void LoadAll(ApiClient api, Action<string> done)
+    {
+        if (api == null) { if (done != null) done("Servidor indisponível."); return; }
+        api.GetProfile((profile, err) =>
         {
-            done?.Invoke("Sem conexão com o servidor.");
-            return;
-        }
-        api.GetInventory((items, equipped, error) =>
-        {
-            if (error != null)
+            if (err != null) { if (done != null) done(err); return; }
+            RefreshFrom(profile);
+            api.GetShop((shop, shopErr) =>
             {
-                done?.Invoke(error);
-                return;
-            }
-            OwnedItems = items;
-            if (equipped != null && Profile != null)
-            {
-                Profile.equipped = equipped;
-            }
-            done?.Invoke(null);
+                if (shopErr == null) RefreshFrom(shop);
+                if (done != null) done(null);
+            });
         });
+    }
+
+    public void Clear()
+    {
+        id = null;
+        username = null; displayName = null; role = null;
+        diamonds = 0; xp = 0; level = 0; xpToNext = 0; rankPoints = 0;
+        rankTier = null; verified = false; kills = 0; wins = 0; matches = 0;
+        ownedItems.Clear();
+        equipped.Clear();
+        Loaded = false;
     }
 }

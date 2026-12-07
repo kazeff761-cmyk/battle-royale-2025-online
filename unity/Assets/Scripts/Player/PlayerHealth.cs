@@ -1,103 +1,47 @@
-using UnityEngine;
+// PlayerHealth — vida do jogador local (100).
+// Morreu: avisa o MatchManager e o HUD mostra "VOCE FOI ELIMINADO".
 using System;
+using UnityEngine;
 
-/// <summary>
-/// BATTLE ROYALE 2025 — vida do jogador.
-/// HP 100. Recebe dano, regenera devagar fora de combate e morre aos 0.
-/// </summary>
 public class PlayerHealth : MonoBehaviour
 {
-    [Header("Vida")]
-    public int maxHealth = 100;
-    public int currentHealth;
+    public int MaxHp = 100;
+    public int Hp { get; private set; }
+    public bool IsAlive { get; private set; }
+    public MatchManager match;
 
-    [Header("Regeneração")]
-    public float regenDelay = 5f;
-    public float regenRate = 5f;
-
-    public bool IsDead { get; private set; }
-
-    public event Action<int, int> OnHealthChanged;
     public event Action OnDied;
 
-    private float lastDamageTime;
-
-    private void Awake()
+    void Awake()
     {
-        currentHealth = maxHealth;
+        Hp = MaxHp;
+        IsAlive = true;
     }
 
-    private void Update()
+    public void TakeDamage(int damage)
     {
-        if (IsDead)
-        {
-            return;
-        }
-
-        // Regenera após alguns segundos sem levar dano.
-        if (currentHealth < maxHealth && Time.time - lastDamageTime > regenDelay)
-        {
-            currentHealth = Mathf.Min(maxHealth, currentHealth + Mathf.RoundToInt(regenRate * Time.deltaTime));
-            OnHealthChanged?.Invoke(currentHealth, maxHealth);
-        }
-    }
-
-    /// <summary>Aplica dano ao jogador. Chamado por EnemyAI e pela zona.</summary>
-    public void TakeDamage(int amount)
-    {
-        if (IsDead || amount <= 0)
-        {
-            return;
-        }
-
-        currentHealth -= amount;
-        lastDamageTime = Time.time;
-        OnHealthChanged?.Invoke(currentHealth, maxHealth);
-
-        if (currentHealth <= 0)
-        {
-            currentHealth = 0;
+        if (!IsAlive || damage <= 0) return;
+        Hp = Mathf.Max(0, Hp - damage);
+        if (Hp <= 0)
             Die();
-        }
     }
 
     public void Heal(int amount)
     {
-        if (IsDead)
-        {
-            return;
-        }
-
-        currentHealth = Mathf.Min(maxHealth, currentHealth + amount);
-        OnHealthChanged?.Invoke(currentHealth, maxHealth);
+        if (!IsAlive) return;
+        Hp = Mathf.Min(MaxHp, Hp + amount);
     }
 
-    /// <summary>Define a vida com o valor autoritativo do servidor.</summary>
-    public void SetHealth(int hp)
+    public void ResetHealth()
     {
-        if (IsDead && hp > 0)
-        {
-            return; // morto continua morto; o servidor decide a ressurreição (não há).
-        }
-        currentHealth = Mathf.Clamp(hp, 0, maxHealth);
-        OnHealthChanged?.Invoke(currentHealth, maxHealth);
-        if (currentHealth <= 0)
-        {
-            currentHealth = 0;
-            Die();
-        }
+        Hp = MaxHp;
+        IsAlive = true;
     }
 
-    private void Die()
+    void Die()
     {
-        IsDead = true;
-        OnDied?.Invoke();
-
-        // Desliga o controle do jogador.
-        var controller = GetComponent<ThirdPersonController>();
-        if (controller != null)
-        {
-            controller.enabled = false;
-        }
+        IsAlive = false;
+        if (match != null) match.NotifyLocalDeath();
+        if (OnDied != null) OnDied();
     }
 }

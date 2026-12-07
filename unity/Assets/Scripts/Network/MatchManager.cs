@@ -1,646 +1,327 @@
+// MatchManager — estado da partida online.
+// Fases: Idle / Connecting / Plane / Falling / Playing / Ended.
+// Se nao conectar em connectTimeoutSeconds (25s): volta para Idle e
+// LastError explica o problema — nunca tela azul sem explicacao.
+// Validacao local minima: nao atira se estiver morto.
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
-// ============================================================================
-// BATTLE ROYALE 2025 ONLINE — MatchManager (orquestrador da partida online)
-// Flow: login (UIManager/ApiClient) -> CreateMatch(mode) -> WS Connect ->
-// JoinMatch -> "match:joined" (roster) -> "plane" (fly along path, press F
-// to drop) -> ParachuteController fall -> gameplay (zone sync, loot, vehicles)
-// -> "match:ended" (placement / XP / rank points) -> end screen.
-// The server is authoritative for roster, zone, loot, damage and results.
-// Offline mode: if GameManager is used without MatchManager, the game runs
-// exactly as before (local bots via EnemyAI).
-// ============================================================================
-
-public enum MatchPhase
+public class RemotePlayer
 {
-    Idle,       // in lobby, no match
-    Connecting, // creating match / connecting WS
-    Plane,      // flying in the plane, waiting to drop
-    Falling,    // parachute drop
-    Playing,    // on the ground, fighting
-    Ended       // match ended, showing results
+    public string id;
+    public string username;
+    public Vector3 position;
+    public float hp = 100f;
+    public bool alive = true;
+    public int teamId;
+    public NetworkPlayer view;
 }
 
 public class MatchManager : MonoBehaviour
 {
-    [Header("Rede")]
-    public ApiClient apiClient;
-    public OnlineGameClient onlineClient;
+    public enum Phase { Idle, Connecting, Plane, Falling, Playing, Ended }
 
-    [Header("Mundo")]
-    public ZoneController zoneController;
-    public LootManager lootManager;
-    public GameObject remotePlayerPrefab;
-    public Transform remotePlayersRoot;
+    public ApiClient api;
+    public OnlineGameClient net;
+    public BRGameBootstrap bootstrap;
 
-    [Header("Avião")]
-    public GameObject planeObject;
-    [Tooltip("Quanto tempo o avião leva para cruzar o mapa (s). Ignorado se o servidor enviar duration.")]
-    public float planeDuration = 25f;
-    [Tooltip("Altura do avião.")]
-    public float planeAltitude = 120f;
-
-    [Header("Jogador local")]
-    public GameObject localPlayer;
-
-    /// <summary>Último erro da partida, para o HUD mostrar (nunca fica só a tela azul).</summary>
+    public Phase CurrentPhase { get; private set; }
     public string LastError { get; private set; }
-
-    /// <summary>Tempo máximo esperando o servidor antes de desistir (s).</summary>
     public float connectTimeoutSeconds = 25f;
-    private float connectingSince;
-    public ThirdPersonController localController;
-    public PlayerHealth localHealth;
-    public WeaponController localWeapon;
-    public ParachuteController parachuteController;
-    public CameraController cameraController;
+    public string MatchId { get; private set; }
+    public string Mode { get; private set; }
 
-    [Header("UI")]
-    public UIManager uiManager;
-    public HUDController hud;
-
-    public MatchPhase Phase { get; private set; } = MatchPhase.Idle;
-    public bool IsOnline => Phase != MatchPhase.Idle && Phase != MatchPhase.Ended;
-    public string CurrentMatchId { get; private set; }
-    public string LocalPlayerId { get; private set; }
+    public List<RemotePlayer> players = new List<RemotePlayer>();
     public int AliveCount { get; private set; }
-    public int KillCount { get; private set; }
+    public int Kills { get; private set; }
+    public float ZoneX { get; private set; }
+    public float ZoneZ { get; private set; }
+    public float ZoneRadius { get; private set; }
+    public string LocalPlayerId { get; set; }
+    public bool LocalAlive { get; private set; }
+    public MatchResultDto LastMatchResult { get; private set; }
 
-    public event Action<int> OnAliveChanged;
-    public event Action<int> OnKillChanged;
+    public event Action OnMatchEndedUI;
 
-    /// <summary>Disparado quando o servidor envia "match:ended" (fim de partida online).
-    /// O HUD BR (BRRuntimeHUD) assina para mostrar o placar — o UIManager antigo
-    /// não existe mais neste fluxo, então o fim de partida chega por aqui.</summary>
-    public event Action<MatchEndedDto> OnMatchEndedUI;
+    Coroutine timeoutRoutine;
+    bool subscribed;
 
-    /// <summary>Último resultado de partida recebido do servidor (null antes de terminar).</summary>
-    public MatchEndedDto LastMatchResult { get; private set; }
-
-    private readonly Dictionary<string, NetworkPlayer> remotePlayers = new Dictionary<string, NetworkPlayer>();
-    private Vector3 planeFrom;
-    private Vector3 planeTo;
-    private float planeElapsed;
-    private float planeTotalDuration;
-    private bool planeActive;
-    private VehicleController currentVehicle;
-
-    private void Awake()
+    void Awake()
     {
-        if (localPlayer == null)
-        {
-            localPlayer = GameObject.FindGameObjectWithTag("Player");
-        }
-        if (localPlayer != null)
-        {
-            if (localController == null) localController = localPlayer.GetComponent<ThirdPersonController>();
-            if (localHealth == null) localHealth = localPlayer.GetComponent<PlayerHealth>();
-            if (localWeapon == null) localWeapon = localPlayer.GetComponent<WeaponController>();
-            if (parachuteController == null) parachuteController = localPlayer.GetComponent<ParachuteController>();
-        }
-        if (cameraController == null)
-        {
-            cameraController = FindObjectOfType<CameraController>();
-        }
+        CurrentPhase = Phase.Idle;
+        LocalAlive = true;
     }
 
-    private void Start()
+    void Subscribe()
     {
-        if (onlineClient != null)
-        {
-            onlineClient.OnJoined += HandleJoined;
-            onlineClient.OnRoster += HandleRoster;
-            onlineClient.OnPlane += HandlePlane;
-            onlineClient.OnZone += HandleZone;
-            onlineClient.OnLootSpawned += HandleLootSpawned;
-            onlineClient.OnLootTaken += HandleLootTaken;
-            onlineClient.OnPlayerMoved += HandlePlayerMoved;
-            onlineClient.OnPlayerHit += HandlePlayerHit;
-            onlineClient.OnPlayerDied += HandlePlayerDied;
-            onlineClient.OnMatchEnded += HandleMatchEnded;
-            onlineClient.OnAnnouncement += HandleAnnouncement;
-            onlineClient.OnError += HandleError;
-        }
-
-        if (parachuteController != null)
-        {
-            parachuteController.OnLanded += HandleLanded;
-        }
-
-        if (localHealth != null)
-        {
-            localHealth.OnDied += HandleLocalDeath;
-        }
-
-        // The local player starts hidden/disabled until a match begins.
-        SetLocalPlayerControl(false);
+        if (subscribed || net == null) return;
+        subscribed = true;
+        net.OnConnectedEvent += HandleConnected;
+        net.OnMatchState += HandleMatchState;
+        net.OnPlayerJoined += HandlePlayerJoined;
+        net.OnPlayerLeft += HandlePlayerLeft;
+        net.OnPlayerDied += HandlePlayerDied;
+        net.OnZoneUpdate += HandleZoneUpdate;
+        net.OnMatchEnded += HandleMatchEnded;
+        net.OnErrorEvent += HandleNetError;
     }
 
-    private void OnDestroy()
+    void OnDestroy()
     {
-        if (onlineClient != null)
-        {
-            onlineClient.OnJoined -= HandleJoined;
-            onlineClient.OnRoster -= HandleRoster;
-            onlineClient.OnPlane -= HandlePlane;
-            onlineClient.OnZone -= HandleZone;
-            onlineClient.OnLootSpawned -= HandleLootSpawned;
-            onlineClient.OnLootTaken -= HandleLootTaken;
-            onlineClient.OnPlayerMoved -= HandlePlayerMoved;
-            onlineClient.OnPlayerHit -= HandlePlayerHit;
-            onlineClient.OnPlayerDied -= HandlePlayerDied;
-            onlineClient.OnMatchEnded -= HandleMatchEnded;
-            onlineClient.OnAnnouncement -= HandleAnnouncement;
-            onlineClient.OnError -= HandleError;
-        }
+        if (!subscribed || net == null) return;
+        net.OnConnectedEvent -= HandleConnected;
+        net.OnMatchState -= HandleMatchState;
+        net.OnPlayerJoined -= HandlePlayerJoined;
+        net.OnPlayerLeft -= HandlePlayerLeft;
+        net.OnPlayerDied -= HandlePlayerDied;
+        net.OnZoneUpdate -= HandleZoneUpdate;
+        net.OnMatchEnded -= HandleMatchEnded;
+        net.OnErrorEvent -= HandleNetError;
     }
 
-    private void Update()
-    {
-        // --- Tempo esgotado conectando: não deixa o jogador preso na tela
-        // azul sem explicação; o HUD mostra o erro e o botão de voltar.
-        if (Phase == MatchPhase.Connecting && Time.time - connectingSince > connectTimeoutSeconds)
-        {
-            Phase = MatchPhase.Idle;
-            LastError = "Não foi possível conectar ao servidor. Tente de novo.";
-            onlineClient?.Disconnect();
-        }
-
-        // --- Plane flight ---
-        if (planeActive && planeObject != null)
-        {
-            planeElapsed += Time.deltaTime;
-            float t = Mathf.Clamp01(planeElapsed / Mathf.Max(1f, planeTotalDuration));
-            planeObject.transform.position = Vector3.Lerp(planeFrom, planeTo, t);
-            planeObject.transform.LookAt(planeTo);
-
-            // Keep the local player glued to the plane until they drop.
-            if (localPlayer != null && Phase == MatchPhase.Plane)
-            {
-                localPlayer.transform.position = planeObject.transform.position;
-            }
-
-            if (t >= 1f)
-            {
-                // Plane left the map: force the drop.
-                DropFromPlane();
-            }
-        }
-
-        // --- Drop / loot / vehicle keys (PC) ---
-        if (Phase == MatchPhase.Plane && Input.GetKeyDown(KeyCode.F))
-        {
-            DropFromPlane();
-        }
-
-        if (Phase == MatchPhase.Playing)
-        {
-            if (Input.GetKeyDown(KeyCode.E))
-            {
-                if (currentVehicle != null)
-                {
-                    ExitVehicle();
-                }
-                else if (lootManager != null && lootManager.TryPickupNearest())
-                {
-                    // Loot picked up (server notified inside LootManager).
-                }
-                else
-                {
-                    TryEnterNearbyVehicle();
-                }
-            }
-
-            // Send our position to the server (throttled inside SendMove).
-            if (onlineClient != null && localPlayer != null)
-            {
-                onlineClient.SendMove(localPlayer.transform.position, localPlayer.transform.eulerAngles.y);
-            }
-        }
-    }
-
-    // --- Match flow ------------------------------------------------------------
-
-    /// <summary>Starts an online match: creates it via REST, then joins via WS.
-    /// Called by UIManager when the player presses Play (Solo/Duo/Squad).</summary>
     public void StartOnlineMatch(string mode)
     {
-        if (apiClient == null || onlineClient == null)
-        {
-            Debug.LogError("[MatchManager] ApiClient ou OnlineGameClient não configurado.");
+        if (CurrentPhase == Phase.Connecting || CurrentPhase == Phase.Playing ||
+            CurrentPhase == Phase.Plane || CurrentPhase == Phase.Falling)
             return;
-        }
-
-        if (Phase != MatchPhase.Idle && Phase != MatchPhase.Ended)
-        {
-            Debug.LogWarning("[MatchManager] Já existe uma partida em andamento.");
-            return;
-        }
-
-        Phase = MatchPhase.Connecting;
+        Mode = string.IsNullOrEmpty(mode) ? "solo" : mode.ToLowerInvariant();
         LastError = null;
-        connectingSince = Time.time;
-        uiManager?.ShowStatus("Criando partida...");
-
-        apiClient.CreateMatch(mode, (matchId, error) =>
+        LastMatchResult = null;
+        Kills = 0;
+        LocalAlive = true;
+        CurrentPhase = Phase.Connecting;
+        Subscribe();
+        if (api == null || net == null)
         {
-            if (error != null)
+            FailConnect("Servidor indisponível. Tente de novo.");
+            return;
+        }
+        if (timeoutRoutine != null) StopCoroutine(timeoutRoutine);
+        timeoutRoutine = StartCoroutine(ConnectTimeout());
+        api.CreateMatch(Mode, (matchId, err) =>
+        {
+            if (!string.IsNullOrEmpty(err))
             {
-                Phase = MatchPhase.Idle;
-                LastError = "Falha ao criar partida: " + error;
-                uiManager?.ShowStatus("Falha ao criar partida: " + error);
+                FailConnect(err);
                 return;
             }
-
-            CurrentMatchId = matchId;
-            LocalPlayerId = apiClient.LastProfile != null ? apiClient.LastProfile.IdString : null;
-            onlineClient.SetLocalPlayerId(LocalPlayerId);
-
-            uiManager?.ShowStatus("Conectando ao servidor...");
-            if (!onlineClient.IsConnected)
-            {
-                onlineClient.Connect(apiClient.Token);
-                onlineClient.OnConnected += OnWsConnectedJoinMatch;
-            }
-            else
-            {
-                onlineClient.JoinMatch(matchId);
-            }
+            MatchId = matchId;
+            net.Token = api.Token;
+            net.serverUrl = api.serverUrl;
+            net.Connect(matchId);
         });
     }
 
-    private void OnWsConnectedJoinMatch()
+    IEnumerator ConnectTimeout()
     {
-        onlineClient.OnConnected -= OnWsConnectedJoinMatch;
-        if (!string.IsNullOrEmpty(CurrentMatchId))
-        {
-            onlineClient.JoinMatch(CurrentMatchId);
-        }
+        yield return new WaitForSeconds(connectTimeoutSeconds);
+        if (CurrentPhase == Phase.Connecting)
+            FailConnect("Não foi possível conectar ao servidor. Tente de novo.");
     }
 
-    /// <summary>Leaves the current match and returns to the lobby.</summary>
+    void FailConnect(string message)
+    {
+        if (timeoutRoutine != null) { StopCoroutine(timeoutRoutine); timeoutRoutine = null; }
+        LastError = message;
+        CurrentPhase = Phase.Idle;
+        MatchId = null;
+        if (net != null) net.Disconnect();
+    }
+
     public void LeaveMatch()
     {
-        onlineClient?.Disconnect();
-        ClearRemotePlayers();
-        planeActive = false;
-        if (planeObject != null) planeObject.SetActive(false);
-        Phase = MatchPhase.Idle;
-        CurrentMatchId = null;
-        SetLocalPlayerControl(false);
-        uiManager?.ShowLobby();
+        if (timeoutRoutine != null) { StopCoroutine(timeoutRoutine); timeoutRoutine = null; }
+        if (net != null)
+        {
+            try { net.SendLeave(); } catch { }
+            net.Disconnect();
+        }
+        ClearRemoteViews();
+        players.Clear();
+        CurrentPhase = Phase.Idle;
+        MatchId = null;
     }
 
-    // --- Server event handlers ---------------------------------------------------
+    // ---- Eventos do servidor ----
 
-    private void HandleJoined(MatchJoinedDto dto)
+    void HandleConnected()
     {
-        if (dto == null) return;
-        LastError = null;
-        CurrentMatchId = dto.MatchIdString;
-        uiManager?.ShowStatus("Entrou na partida! Aguardando o avião...");
+        if (timeoutRoutine != null) { StopCoroutine(timeoutRoutine); timeoutRoutine = null; }
+        if (!string.IsNullOrEmpty(MatchId))
+            net.SendJoin(MatchId);
+        CurrentPhase = Phase.Plane;
     }
 
-    private void HandleRoster(RosterDto dto)
+    void HandleMatchState(MatchStateDto st)
     {
-        if (dto == null) return;
-        SpawnRoster(dto.players);
-        int total = dto.players != null ? dto.players.Length : 0;
-        SetAliveCount(total);
+        if (st == null) return;
+        AliveCount = st.alive;
+        ZoneX = st.zoneX; ZoneZ = st.zoneZ; ZoneRadius = st.zoneRadius;
+        foreach (var ps in st.players)
+        {
+            var rp = FindPlayer(ps.id);
+            if (rp == null)
+            {
+                rp = new RemotePlayer { id = ps.id, username = ps.username };
+                players.Add(rp);
+            }
+            rp.username = ps.username;
+            rp.position = new Vector3(ps.x, ps.y, ps.z);
+            rp.hp = ps.hp;
+            rp.alive = ps.alive;
+            rp.teamId = ps.teamId;
+            EnsureView(rp);
+        }
+        if (!string.IsNullOrEmpty(st.phase))
+        {
+            if (st.phase == "plane") CurrentPhase = Phase.Plane;
+            else if (st.phase == "falling") CurrentPhase = Phase.Falling;
+            else if (st.phase == "playing") CurrentPhase = Phase.Playing;
+            else if (st.phase == "ended") CurrentPhase = Phase.Ended;
+        }
     }
 
-    private void HandlePlane(PlaneDto dto)
+    void HandlePlayerJoined(RemotePlayerState ps)
     {
-        if (dto == null) return;
-        Phase = MatchPhase.Plane;
-
-        planeFrom = dto.From3;
-        planeTo = dto.To3;
-        if (planeFrom == Vector3.zero && planeTo == Vector3.zero)
+        if (ps == null) return;
+        var rp = FindPlayer(ps.id);
+        if (rp == null)
         {
-            // Server sent no path: default crossing over the map.
-            planeFrom = new Vector3(-350f, planeAltitude, -350f);
-            planeTo = new Vector3(350f, planeAltitude, 350f);
+            rp = new RemotePlayer { id = ps.id, username = ps.username };
+            players.Add(rp);
         }
-        planeFrom.y = planeAltitude;
-        planeTo.y = planeAltitude;
-        planeTotalDuration = planeDuration;
-        planeElapsed = 0f;
-        planeActive = true;
-
-        if (planeObject != null)
-        {
-            planeObject.SetActive(true);
-            planeObject.transform.position = planeFrom;
-        }
-
-        if (localPlayer != null)
-        {
-            localPlayer.transform.position = planeFrom;
-            localPlayer.SetActive(true);
-        }
-        SetLocalPlayerControl(false);
-        uiManager?.ShowPlanePrompt("Pressione F para pular do avião!");
+        rp.position = new Vector3(ps.x, ps.y, ps.z);
+        rp.hp = ps.hp;
+        rp.alive = ps.alive;
+        EnsureView(rp);
     }
 
-    /// <summary>Player jumps out of the plane (F key, mobile button, or plane end).</summary>
-    public void DropFromPlane()
+    void HandlePlayerLeft(string playerId)
     {
-        if (Phase != MatchPhase.Plane) return;
+        var rp = FindPlayer(playerId);
+        if (rp == null) return;
+        if (rp.view != null) Destroy(rp.view.gameObject);
+        players.Remove(rp);
+    }
 
-        Phase = MatchPhase.Falling;
-        planeActive = false;
-        if (planeObject != null) planeObject.SetActive(false);
-
-        uiManager?.HidePlanePrompt();
-
-        if (localPlayer != null)
+    void HandlePlayerDied(string playerId, string killerId)
+    {
+        var rp = FindPlayer(playerId);
+        if (rp != null)
         {
-            onlineClient?.SendDrop(localPlayer.transform.position.x, localPlayer.transform.position.z);
-            onlineClient?.SendMove(localPlayer.transform.position, localPlayer.transform.eulerAngles.y, true);
+            rp.alive = false;
+            if (rp.view != null) rp.view.SetAlive(false);
         }
+        if (!string.IsNullOrEmpty(killerId) && killerId == LocalPlayerId)
+            Kills++;
+    }
 
-        if (parachuteController != null)
-        {
-            parachuteController.BeginDrop(localPlayer != null ? localPlayer.transform.position : planeFrom);
-        }
+    void HandleZoneUpdate(float x, float z, float radius)
+    {
+        ZoneX = x; ZoneZ = z; ZoneRadius = radius;
+    }
+
+    void HandleMatchEnded(MatchResultDto result)
+    {
+        LastMatchResult = result;
+        if (result != null) Kills = result.kills;
+        CurrentPhase = Phase.Ended;
+        if (OnMatchEndedUI != null) OnMatchEndedUI();
+    }
+
+    void HandleNetError(string message)
+    {
+        if (CurrentPhase == Phase.Connecting)
+            FailConnect(message);
         else
-        {
-            // No parachute controller: land immediately at the drop point.
-            HandleLanded();
-        }
+            LastError = message;
     }
 
-    private void HandleLanded()
+    // ---- Acoes locais ----
+
+    public void SendLocalMove(Vector3 pos, float rotY)
     {
-        if (Phase != MatchPhase.Falling) return;
-        Phase = MatchPhase.Playing;
-        SetLocalPlayerControl(true);
-        uiManager?.ShowHUD();
-        hud?.SetVerified(apiClient != null && apiClient.LastProfile != null && apiClient.LastProfile.verified);
+        if (net == null || !net.Connected) return;
+        net.SendMove(pos.x, pos.y, pos.z, rotY);
     }
 
-    private void HandleZone(ZoneDto dto)
+    public void Shoot(string targetId, int damage)
     {
-        if (dto == null || zoneController == null) return;
-        zoneController.ApplyServerZone(dto.cx, dto.cz, dto.radius, dto.phase);
-        hud?.SetZoneInfo(dto.radius, dto.phase);
+        if (!LocalAlive) return;
+        if (net == null || !net.Connected) return;
+        net.SendShoot(targetId, damage);
     }
 
-    private void HandleLootSpawned(LootSpawnedDto dto)
+    public void Jump()
     {
-        if (dto == null || lootManager == null) return;
-        lootManager.SpawnLoot(dto);
+        if (net != null && net.Connected) net.SendJump();
     }
 
-    private void HandleLootTaken(LootTakenDto dto)
+    public void OpenParachute()
     {
-        if (dto == null) return;
-        // O servidor confirma o loot: arma equipada, vida e munição.
-        if (!string.IsNullOrEmpty(dto.weapon) && localWeapon != null)
-        {
-            localWeapon.EquipWeapon(dto.weapon);
-        }
-        if (dto.effect == "ammo" && localWeapon != null)
-        {
-            localWeapon.AddReserveAmmo(30);
-        }
-        if (localHealth != null)
-        {
-            localHealth.SetHealth(dto.hp);
-        }
-        hud?.ShowLootPrompt("Loot: " + dto.effect);
+        if (net != null && net.Connected) net.SendParachute();
+        if (CurrentPhase == Phase.Falling) CurrentPhase = Phase.Playing;
     }
 
-    private void HandlePlayerMoved(PlayerMovedDto dto)
+    public void JumpFromPlane()
     {
-        if (dto == null) return;
-        if (dto.id == LocalPlayerId) return; // ignore our own echo
-        if (remotePlayers.TryGetValue(dto.id, out NetworkPlayer net))
-        {
-            net.ApplyRemotePosition(new Vector3(dto.x, dto.y, dto.z), dto.rotY);
-        }
+        if (CurrentPhase == Phase.Plane) CurrentPhase = Phase.Falling;
     }
 
-    private void HandlePlayerHit(PlayerHitDto dto)
+    public void Loot(string lootId)
     {
-        if (dto == null) return;
-
-        if (dto.targetId == LocalPlayerId)
-        {
-            // We were hit: server tells us our new HP.
-            if (localHealth != null)
-            {
-                int damage = Mathf.Max(0, localHealth.currentHealth - dto.hp);
-                if (damage > 0)
-                {
-                    localHealth.TakeDamage(damage);
-                }
-                else
-                {
-                    localHealth.Heal(dto.hp - localHealth.currentHealth);
-                }
-            }
-            return;
-        }
-
-        if (remotePlayers.TryGetValue(dto.targetId, out NetworkPlayer net))
-        {
-            net.SetHealth(dto.hp);
-        }
+        if (net != null && net.Connected) net.SendLoot(lootId);
     }
 
-    private void HandlePlayerDied(PlayerDiedDto dto)
+    public void NotifyLocalDeath()
     {
-        if (dto == null) return;
-
-        if (dto.id == LocalPlayerId)
-        {
-            // Server says we died.
-            if (localHealth != null && !localHealth.IsDead)
-            {
-                localHealth.TakeDamage(localHealth.currentHealth);
-            }
-            return;
-        }
-
-        if (remotePlayers.TryGetValue(dto.id, out NetworkPlayer net))
-        {
-            net.Die();
-            Destroy(net.gameObject, 5f);
-            remotePlayers.Remove(dto.id);
-        }
-
-        SetAliveCount(Mathf.Max(0, AliveCount - 1));
-
-        if (dto.killerId == LocalPlayerId)
-        {
-            KillCount++;
-            OnKillChanged?.Invoke(KillCount);
-            hud?.AddKillFeed("Você eliminou " + dto.id);
-        }
+        LocalAlive = false;
     }
 
-    private void HandleMatchEnded(MatchEndedDto dto)
+    public void NotifyLocalKill()
     {
-        if (dto == null) return;
-        Phase = MatchPhase.Ended;
-        LastMatchResult = dto;
-        OnMatchEndedUI?.Invoke(dto);
-        planeActive = false;
-        SetLocalPlayerControl(false);
-        onlineClient?.Disconnect();
-        uiManager?.ShowEndScreen(dto.placement, dto.xpEarned, dto.rankPointsDelta, KillCount);
+        Kills++;
     }
 
-    private void HandleAnnouncement(string message)
+    // ---- Jogadores remotos na cena ----
+
+    RemotePlayer FindPlayer(string id)
     {
-        uiManager?.ShowAnnouncement(message);
+        if (string.IsNullOrEmpty(id)) return null;
+        foreach (var p in players)
+            if (p.id == id) return p;
+        return null;
     }
 
-    private void HandleError(string error)
+    void EnsureView(RemotePlayer rp)
     {
-        uiManager?.ShowStatus("Erro: " + error);
-    }
-
-    private void HandleLocalDeath()
-    {
-        // Local HP reached 0 (zone damage or server-confirmed hit).
-        // The server sends player:died + match:ended; the end screen comes from there.
-        // If we are offline (should not happen here), fall back to GameManager.
-        if (Phase == MatchPhase.Playing)
+        if (rp == null) return;
+        if (rp.view == null)
         {
-            SetLocalPlayerControl(false);
+            var go = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            go.name = "RemotePlayer_" + rp.username;
+            var np = go.AddComponent<NetworkPlayer>();
+            np.playerId = rp.id;
+            np.Setup(rp.username, ColorForPlayer(rp.id));
+            rp.view = np;
         }
+        rp.view.SetPosition(rp.position);
+        rp.view.SetAlive(rp.alive);
     }
 
-    // --- Roster -------------------------------------------------------------------
-
-    private void SpawnRoster(RosterPlayer[] players)
+    void ClearRemoteViews()
     {
-        if (players == null) return;
-
-        foreach (RosterPlayer entry in players)
-        {
-            if (entry == null || string.IsNullOrEmpty(entry.id)) continue;
-            if (entry.id == LocalPlayerId) continue;
-            if (remotePlayers.ContainsKey(entry.id)) continue;
-
-            NetworkPlayer net = SpawnRemotePlayer(entry);
-            if (net != null)
-            {
-                remotePlayers[entry.id] = net;
-            }
-        }
-
-        // Bots do servidor: o servidor os move como NetworkPlayers remotos
-        // quando envia player:moved para os ids deles (criados sob demanda
-        // em HandlePlayerMoved).
+        foreach (var p in players)
+            if (p.view != null) Destroy(p.view.gameObject);
     }
 
-    private NetworkPlayer SpawnRemotePlayer(RosterPlayer entry)
+    static Color ColorForPlayer(string id)
     {
-        GameObject instance;
-        if (remotePlayerPrefab != null)
-        {
-            instance = Instantiate(remotePlayerPrefab, Vector3.zero, Quaternion.identity,
-                remotePlayersRoot);
-        }
-        else
-        {
-            // Fallback: primitive capsule so the roster is visible even without a prefab.
-            instance = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-            instance.name = "RemotePlayer_" + entry.Username;
-            var bodyRenderer = instance.GetComponent<Renderer>();
-            if (bodyRenderer != null)
-            {
-                bodyRenderer.material.color = entry.Bot ? Color.gray : new Color(0.9f, 0.3f, 0.3f);
-            }
-            Destroy(instance.GetComponent<Collider>());
-        }
-
-        instance.name = "RemotePlayer_" + entry.Username;
-        NetworkPlayer net = instance.GetComponent<NetworkPlayer>();
-        if (net == null)
-        {
-            net = instance.AddComponent<NetworkPlayer>();
-        }
-        net.Initialize(entry.id, entry.Username, false, entry.Bot);
-        return net;
-    }
-
-    private void ClearRemotePlayers()
-    {
-        foreach (var kv in remotePlayers)
-        {
-            if (kv.Value != null) Destroy(kv.Value.gameObject);
-        }
-        remotePlayers.Clear();
-    }
-
-    private void SetAliveCount(int count)
-    {
-        AliveCount = count;
-        OnAliveChanged?.Invoke(AliveCount);
-        hud?.SetAliveCount(AliveCount);
-    }
-
-    // --- Vehicles -------------------------------------------------------------------
-
-    private void TryEnterNearbyVehicle()
-    {
-        if (localPlayer == null) return;
-        VehicleController nearest = null;
-        float nearestDistance = 4f;
-        foreach (VehicleController vehicle in FindObjectsOfType<VehicleController>())
-        {
-            float d = Vector3.Distance(localPlayer.transform.position, vehicle.transform.position);
-            if (d < nearestDistance)
-            {
-                nearest = vehicle;
-                nearestDistance = d;
-            }
-        }
-
-        if (nearest != null)
-        {
-            EnterVehicle(nearest);
-        }
-    }
-
-    public void EnterVehicle(VehicleController vehicle)
-    {
-        if (vehicle == null || currentVehicle != null) return;
-        currentVehicle = vehicle;
-        vehicle.EnterVehicle(localPlayer.transform);
-        onlineClient?.SendEnterVehicle(vehicle.VehicleId);
-        SetLocalPlayerControl(false);
-        hud?.ShowVehiclePrompt("Dirigindo — WASD para mover, E para sair");
-    }
-
-    public void ExitVehicle()
-    {
-        if (currentVehicle == null) return;
-        currentVehicle.ExitVehicle(localPlayer.transform);
-        onlineClient?.SendExitVehicle();
-        currentVehicle = null;
-        SetLocalPlayerControl(true);
-        hud?.HideVehiclePrompt();
-    }
-
-    public bool IsDriving => currentVehicle != null;
-
-    // --- Helpers ----------------------------------------------------------------------
-
-    private void SetLocalPlayerControl(bool enabled)
-    {
-        if (localController != null) localController.enabled = enabled;
-        if (localWeapon != null) localWeapon.enabled = enabled;
-        if (cameraController != null && enabled)
-        {
-            cameraController.enabled = true;
-        }
+        if (string.IsNullOrEmpty(id)) return Color.gray;
+        int hash = id.GetHashCode();
+        float h = ((hash & 0xFFFF) / 65535f);
+        return Color.HSVToRGB(h, 0.7f, 0.9f);
     }
 }

@@ -1,129 +1,120 @@
 # FF 25 — Backend
 
-Backend real do jogo: **Express + WebSocket puro (`ws`) + SQLite persistente
-(`node:sqlite`)**. Sem Socket.IO, sem store em memória (o estado de jogo vive
-no SQLite; só o estado transitório da partida — posições, bots — vive no
-`MatchManager` e é persistido ao fim da partida).
+Backend do jogo FF 25 (battle royale 3D, Android). Rebuild do zero: Node 22+,
+Express + WebSocket puro (`ws`, sem Socket.IO) + SQLite (`better-sqlite3`).
 
-## Rodar
+## Como rodar
 
 ```bash
-cp .env.example .env   # ajuste JWT_SECRET e OWNER_SETUP_KEY
 npm install
-npm start              # porta 3000 por padrão (PORT no .env)
+npm start          # porta 3000 por padrão
 ```
-
-## Testes
-
-```bash
-npm test   # node --test, sem runner externo
-```
-
-## API (base `/api`, JSON)
-
-Auth: `Authorization: Bearer <token>`. Token HMAC-SHA256 (implementação
-própria em `src/auth.js`, sem dependência de JWT): expiração de 8h, emissor
-`br2025`. Senhas com `bcryptjs`.
-
-| Método | Rota | Descrição |
-|---|---|---|
-| GET | `/health` | Saúde do servidor |
-| GET | `/api/status` | `{maintenance, message, announcements, season}` |
-| GET | `/api/season` | Temporada vigente |
-| POST | `/api/setup/owner` | Cria o proprietário (1x só; header `x-setup-key`; 409 depois) |
-| POST | `/api/auth/register` | `{username 3-24, password >=8}` → `{token, player}` |
-| POST | `/api/auth/login` | → `{token, player}` (403 se banido) |
-| GET/PATCH | `/api/player/profile` | Perfil / trocar `displayName` |
-| GET | `/api/player/history` | Minhas partidas |
-| GET | `/api/player/inventory` | Inventário + equipados |
-| POST | `/api/player/equip` | `{itemId, slot: skin\|personagem\|arma}` |
-| GET | `/api/ranking?season=current&limit=50` | Ranking por `rankPoints` |
-| POST | `/api/friends/request` | `{username}` |
-| POST | `/api/friends/:id/accept`, `/decline` | Responder pedido |
-| GET | `/api/friends` | Amizades + pendentes |
-| DELETE | `/api/friends/:id` | Remover amizade/pedido |
-| GET | `/api/shop` | Catálogo |
-| POST | `/api/shop/buy` | `{itemId}` — 402 sem diamantes, 409 se já tem |
-| GET | `/api/pass` | `{level, xp, rewards, claimed[]}` |
-| POST | `/api/pass/claim` | `{level}` |
-| POST | `/api/matches/create` | `{mode: solo\|duo\|squad}` → `{matchId, mode, status: lobby}` |
-| GET | `/api/matches/:id`, `/api/matches` | Partida / minhas partidas |
-
-### Admin (`/api/admin/*`)
-
-Cargos: `proprietario > administrador > moderador > suporte`.
-
-| Permissão | Quem tem |
-|---|---|
-| tudo (`*`) | proprietario |
-| players.read, diamonds, rank, verified, items, announcements, maintenance, staff, audit, matches.read, ban | administrador |
-| players.read, announcements, ban, matches.read | moderador |
-| players.read, announcements.read, matches.read | suporte |
-
-Rotas: `GET /players`, `POST /players/:id/diamonds {delta,reason}`,
-`POST /players/:id/rank {rankPoints}`, `POST /players/:id/verified {verified}`,
-`POST /players/:id/ban {reason}` / `unban`, `POST /players/:id/grant-item {itemId}`,
-`POST /staff {username,password,role}` (administrador só cria moderador/suporte),
-`GET /staff`, `POST /items {id,name,type,price,rarity}`, `GET/POST /announcements`,
-`POST /maintenance {enabled,message}`, `GET /audit?limit=100`,
-`GET /backup` (só proprietário — baixa o `game.db`), `GET /matches`.
-
-Toda mutação admin escreve em `audit_logs`; toda mudança de diamantes
-também é registrada.
-
-## Progressão
-
-- `level = floor(sqrt(xp/100)) + 1`
-- `rankTier(points)`: Bronze <200, Prata <500, Ouro <900, Platina <1400,
-  Diamante <2000, Mestre <3000, Lendário ≥3000, com subníveis I/II/III
-  (III = terço inferior). Ex.: 1500 → `Diamante III`.
-- Fim da partida: XP = 50 + 25/abate + bônus (vitória +200, top10 +100,
-  top25 +50); rankPoints −20..+40 por colocação; +10 diamantes na vitória.
-
-## WebSocket — `GET /ws?token=JWT`
-
-Mensagens JSON `{type, ...}`.
-
-Cliente → servidor: `join {matchId}`, `move {x,y,z,rotY}`,
-`shoot {targetId, weaponId}`, `loot {lootId}`, `drop {x,z}`,
-`enterVehicle {vehicleId}`, `exitVehicle`, `ping`.
-
-Servidor → cliente: `match:joined`, `roster`, `plane {from,to}`,
-`zone {cx,cz,radius,phase,secondsToShrink}`,
-`loot:spawned [...]`, `player:moved`, `player:shot`, `player:hit {targetId,hp}`,
-`player:died {id,killerId}`, `match:ended {placement,xpEarned,rankPointsDelta,diamondsEarned}`,
-`announcement`, `error {code,message}`.
-
-Motor (`src/match.js`): lobby → início no 1º join (graça de 3s) ou após 20s;
-completa até 50 jogadores com bots (skill 0,3–0,8); avião atravessando o mapa
-800×800; loot com seed determinística (~60 itens); zonas 400→300→200→120→60→25;
-tick 10Hz; 4 veículos fixos (entrar/sair, velocidade máx. 30 m/s em veículo,
-14 m/s a pé). Combate autoritativo: alcance e dano por arma validados no
-servidor (rifle 120m/24, smg 60m/16, shotgun 35m/40, sniper 200m/80),
-cadência por arma (rifle 8/s etc.); o cliente nunca envia dano.
-Anticheat: teleporte >50m rejeitado + registrado em `audit_logs`;
-5 violações de cadência = kick. Dano de zona: 2/4/8/12/16/20 por segundo
-fora da zona, por fase. (O contrato diz "por tick"; a 10Hz isso seria
-20–120 de dano/s — aplicado 1× por segundo; ver `src/match.js`.)
-
-## Banco de dados
-
-`data/game.db` (WAL), tabelas: `users`, `friends`, `matches`,
-`match_players`, `items`, `inventory`, `pass_claims`, `announcements`,
-`audit_logs`, `settings`. Catálogo inicial com 12 itens (50–1500 diamantes)
-e temporada `T1 — Temporada 1 — Origens`.
-
-## Painel
-
-O painel estático em `../panel/` é servido em `/panel/`.
 
 ## Variáveis de ambiente
 
-Ver `.env.example`: `PORT`, `JWT_SECRET`, `OWNER_SETUP_KEY`, `DB_PATH`,
-`SEASON_ID`, `SEASON_NAME`. Opcionais (só p/ testes/dev):
-`MATCH_TOTAL_PLAYERS` (padrão 50) e `MATCH_ZONE_PHASE_SECONDS`
-(padrão `30,25,20,15,10`).
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `PORT` | `3000` | Porta HTTP/WebSocket |
+| `DB_PATH` | `./data/ff25.db` | Caminho do banco SQLite |
+| `JWT_SECRET` | (segredo de dev) | Segredo do token HMAC-SHA256 — **defina em produção** |
+| `OWNER_SETUP_KEY` | `change-me-setup-key` | Chave do header `x-setup-key` para criar o proprietário |
+| `SEASON_ID` | `S2025` | ID da temporada criada na 1ª inicialização |
+| `SEASON_NAME` | `Horizonte Final` | Nome da temporada |
 
-## Rate limit
+A temporada termina 90 dias após a 1ª inicialização.
 
-Em memória, por IP: 120 req/min em `/api/auth/*`, 300/min no restante.
+## Autenticação
+
+Token HMAC-SHA256, 8h: `base64url(payload).base64url(sig)`, payload
+`{sub, username, role, exp}`. Enviar no header `Authorization: Bearer <token>`.
+Papéis: `proprietario > administrador > moderador > suporte > jogador`.
+Toda rota admin checa a permissão no servidor. Senhas com bcrypt.
+
+Primeiro uso: criar o proprietário uma única vez:
+
+```bash
+curl -X POST localhost:3000/api/setup/owner \
+  -H 'x-setup-key: <OWNER_SETUP_KEY>' \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"dono","password":"senha-forte"}'
+```
+
+## Rotas REST (JSON; erros sempre `{error, message}` em PT-BR)
+
+| Rota | Descrição |
+|---|---|
+| `GET /health` | `{status:"ok"}` |
+| `GET /api/status` | Temporada, manutenção, avisos, jogadores online |
+| `POST /api/setup/owner` | Cria o proprietário (1ª vez, com `x-setup-key`) |
+| `POST /api/auth/register` | Registro (senha mín. 8); 409 se duplicado; 503 em manutenção |
+| `POST /api/auth/login` | Login; 401 credenciais, 403 banido, 503 manutenção (jogador) |
+| `GET /api/player/profile` | Perfil com `level`, `xpToNext`, `rankTier` |
+| `GET /api/shop` | Itens, `owned`, `equipped` |
+| `POST /api/shop/buy` | Compra; 402 sem diamantes, 409 se já tem |
+| `POST /api/player/equip` | Equipa; 403 se não possui |
+| `GET /api/player/inventory` | Inventário + equipados |
+| `GET /api/pass` | Passe clássico (30 níveis) + Hall (9 temporadas) |
+| `POST /api/pass/claim` | Resgata recompensa; valida nível no servidor |
+| `GET /api/ranking?limit=50` | Ranking por `rankPoints` |
+| `GET /api/friends` | Amigos |
+| `POST /api/friends/request` | Pedido de amizade |
+| `POST /api/friends/:id/accept` / `decline` | Responde pedido |
+| `DELETE /api/friends/:id` | Remove amizade |
+| `POST /api/matches/create` | Cria partida (`solo`\|`duo`\|`squad`) → `{matchId}` |
+| `GET /api/matches`, `GET /api/matches/:id` | Lista / detalhe |
+| `GET /api/player/history` | Histórico de partidas do jogador |
+| `GET /api/admin/users?search=&role=` | Lista usuários (staff) |
+| `POST /api/admin/users/:id/diamonds` | Soma diamantes (pode ser negativo, nunca abaixo de 0) |
+| `POST /api/admin/users/:id/ban` / `unban` | Banir / desbanir |
+| `POST /api/admin/users/:id/verify` | Selo de verificado |
+| `POST /api/admin/users/:id/role` | Muda papel (só proprietário vira administrador/proprietário) |
+| `POST /api/admin/staff` | Cria conta de equipe (proprietário/administrador) |
+| `DELETE /api/admin/staff/:id` | Remove equipe; nunca proprietário nem a própria conta |
+| `GET /api/admin/audit` | Auditoria |
+| `GET /api/admin/matches` | Partidas (admin) |
+| `POST/GET /api/admin/announcements` | Avisos |
+| `POST /api/admin/maintenance` | Liga/desliga manutenção |
+| `POST /api/admin/backup` | Copia o `.db` para `./data/backup-<timestamp>.db` |
+| `GET /api/admin/backups` | Lista backups |
+| `GET /panel/` | Painel administrativo (estático de `../panel/`; 404 se não construído) |
+
+## XP / nível / patente
+
+- Nível 1 com 0 XP; nível L exige `50*(L-1)*L` XP acumulados
+  (nível 2 aos 100 XP, nível 3 aos 300 XP).
+- Patente por `rankPoints`: Bronze <100, Prata <300, Ouro <600,
+  Platina <1000, Diamante <1500, Mestre <2000, Lendário 2000+.
+
+## Passes
+
+- **Clássico (30 níveis):** item nos níveis 10 (`skin-neon`), 20 (`arma-m4`)
+  e 30 (`skin-dourada`); demais níveis dão `20 + 10*level` diamantes.
+- **Hall das Temporadas (9 passes, 10 níveis):** 2017 Origens da Ilha,
+  2018 Tempestade Neon, 2019 Reino de Gelo, 2020 Areia e Fogo,
+  2021 Maré Sombria, 2022 Céu de Aço, 2023 Floresta Ancestral,
+  2024 Eclipse Dourado, 2025 Horizonte Final. Nível global da recompensa =
+  `índice*10 + nível`; progresso = `clamp(nívelDoJogador - índice*10, 0, 10)`.
+  Diamantes nos níveis 1-4 e 6-9 (base `25 + 25*índice`, com bônus por faixa);
+  item nos níveis 5 e 10.
+
+## WebSocket (`/ws?token=...`)
+
+Cliente → servidor: `join`, `move`, `shoot`, `jump`, `parachute`, `loot`, `leave`.
+Servidor → cliente: `connected`, `match_state`, `player_joined`, `player_left`,
+`player_died`, `zone_update`, `match_ended`, `error`.
+
+- Fases: `waiting → plane → falling → playing → ended`.
+- Zona encolhe a cada 45s; dano fora da zona.
+- Partida completa até 12 jogadores com bots (`Bot-1..Bot-11`, IA simples).
+- Times: solo (12), duo (6 duplas), squad (3 grupos de 4); sem fogo amigo.
+- Vitória: +200 XP, +50 diamantes, +30 rankPoints. Kill: +25 XP, +5 diamantes,
+  +3 rankPoints. Participação: +50 XP. Top 10: +10 rankPoints.
+- Anticheat no servidor: distância/alcance/dano da arma validados, no máximo
+  1 tiro/300ms, movimento > 50m por tick = teletransporte (rejeitado + auditoria).
+- 3 veículos em posições fixas por partida (só visual).
+
+## Segurança / operação
+
+- Rate limiting em memória: auth 100 req/min/IP; geral 300 req/min/IP.
+- Diamantes, dano, XP e patente só mudam no servidor — nunca confie no cliente.
+- Testes: `npm test` (usa `node --test`, banco temporário).

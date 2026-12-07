@@ -1,835 +1,738 @@
+// BRMainLobby — lobby em OnGUI (IMGUI, sem Canvas/TMP) + palco 3D.
+// Camera do lobby em (0, 3.4, -10.5), FOV 52, olhando o palco.
+// Se o palco 3D falhar, o fundo 2D da ilha aparece no lugar.
+// Abas: INICIO / PERSONAGEM / COFRE / LOJA / PASSES / EVENTOS / AJUSTES.
+using System.Collections.Generic;
 using UnityEngine;
 
-// ============================================================================
-// FF 25 — BRMainLobby (lobby 3D estilo battle royale, OnGUI)
-// Palco 3D com avatar (primitivas, conteúdo original) + abas
-// INÍCIO / PERSONAGEM / COFRE / LOJA / PASSES / EVENTOS / AJUSTES.
-// Adaptado do protótipo offline: TODOS os dados vêm do servidor —
-// diamantes, nome, rank, nível e selo verificado do perfil real; a loja,
-// o personagem e o cofre listam os 12 itens reais do servidor
-// (SkinCatalog / GET /api/shop) com comprar e equipar pelos endpoints
-// reais (POST /api/shop/buy, POST /api/player/equip). A aba PASSES
-// mostra o Hall das Temporadas (2017–2025, nomes e temas originais) com
-// os 10 níveis de cada temporada e o resgate no servidor
-// (GET /api/pass, POST /api/pass/claim). A skin equipada muda a cor do
-// avatar do palco e do jogador na partida. NÃO há moedas nem diamantes
-// falsos: sem conexão, a loja mostra o catálogo com preços e avisa que
-// é preciso estar online para comprar.
-// ============================================================================
+public class SeasonDef
+{
+    public int year;
+    public string name;
+    public string theme;
+    public SeasonDef(int year, string name, string theme)
+    {
+        this.year = year; this.name = name; this.theme = theme;
+    }
+}
+
 public class BRMainLobby : MonoBehaviour
 {
-    private enum Page { Home, Character, Vault, Store, Passes, Events, Settings }
+    public ApiClient api;
+    public BRProfile profile;
+    public BRGameBootstrap bootstrap;
+    public MatchManager match;
 
-    private Page page = Page.Home;
-    private GameObject stageRoot, avatarRoot;
-    private Camera lobbyCamera;
-    private CameraController cameraController;
-    private Vector3 oldCamPos;
-    private Quaternion oldCamRot;
-    private CameraClearFlags oldClearFlags;
-    private Color oldBgColor;
-    private float oldFov;
-    private bool oldCameraSaved;
+    public bool visible;
+    public bool IsVisible { get { return visible; } }
 
-    private GUIStyle title, subtitle, button, tiny, header, card, wrap, navButton;
-    private float uiScale = 1f;
-    private int selectedMode; // 0 solo, 1 duo, 2 squad
-
-    /// <summary>Verdadeiro quando o painel 3D com a imagem foi criado na cena.</summary>
-    private bool backdropInScene;
-    /// <summary>Verdadeiro se montar o palco 3D falhou: a tela usa o fundo 2D.</summary>
-    private bool stageBuildFailed;
-
-    private ApiClient api;
-    private BRGameBootstrap bootstrap;
-
-    // Dados do servidor (carregados ao abrir o lobby).
-    private ShopItem[] shopItems;
-    private bool shopLoaded;
-    private string shopError;
-    private bool inventoryLoaded;
-    private string inventoryError;
-    private string seasonName = "";
-    private string announcements = "";
-    private string shopStatus = "";
-    private Vector2 itemScroll;
-    private Texture2D backgroundTexture;
-
-    // Hall das Temporadas (GET /api/pass).
-    private BattlePassInfo passInfo;
-    private bool passLoaded;
-    private string passError;
-    private int selectedSeason = -1;
-    private Vector2 passScroll;
-
-    private void Start()
+    public static readonly SeasonDef[] Seasons = new SeasonDef[]
     {
-        api = FindObjectOfType<ApiClient>();
-        bootstrap = FindObjectOfType<BRGameBootstrap>();
-        backgroundTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
-        if (stageRoot == null)
-        {
-            Build3DLobby();
-        }
-        LoadServerData();
+        new SeasonDef(2017, "Origens da Ilha", "Ilha tropical"),
+        new SeasonDef(2018, "Tempestade Neon", "Cidade neon"),
+        new SeasonDef(2019, "Reino de Gelo", "Neve e gelo"),
+        new SeasonDef(2020, "Areia e Fogo", "Deserto em chamas"),
+        new SeasonDef(2021, "Maré Sombria", "Oceano profundo"),
+        new SeasonDef(2022, "Céu de Aço", "Aço e nuvens"),
+        new SeasonDef(2023, "Floresta Ancestral", "Selva antiga"),
+        new SeasonDef(2024, "Eclipse Dourado", "Ouro e eclipse"),
+        new SeasonDef(2025, "Horizonte Final", "Fim da jornada"),
+    };
+
+    static readonly string[] Tabs = new string[]
+    {
+        "INÍCIO", "PERSONAGEM", "COFRE", "LOJA", "PASSES", "EVENTOS", "AJUSTES"
+    };
+
+    int tab;
+    string selectedMode = "solo";
+    bool stageOk;
+    bool stageBuilt;
+    GameObject avatarGO;
+    GameObject stageRoot;
+    Texture2D bgTexture;
+
+    ShopResult shopCache;
+    bool shopLoading;
+    string shopError;
+    bool shopLoaded;
+
+    BattlePassInfo passCache;
+    bool passLoading;
+    string passError;
+    bool passLoaded;
+    int selectedSeason;
+
+    StatusDto statusCache;
+    bool statusLoading;
+    bool statusLoaded;
+
+    Vector2 scrollPos;
+    string message = "";
+
+    GUIStyle titleStyle;
+    GUIStyle tabStyle;
+    GUIStyle buttonStyle;
+    GUIStyle labelStyle;
+    GUIStyle smallStyle;
+    GUIStyle boxStyle;
+    bool stylesBuilt;
+
+    void Start()
+    {
+        bgTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
+        BuildStage();
     }
 
-    /// <summary>Reabre o lobby (depois de uma partida): reconstrói o palco 3D e recarrega os dados.</summary>
     public void Show()
     {
-        if (api == null) api = FindObjectOfType<ApiClient>();
-        if (bootstrap == null) bootstrap = FindObjectOfType<BRGameBootstrap>();
-        if (backgroundTexture == null) backgroundTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
-        if (stageRoot == null)
-        {
-            Build3DLobby();
-        }
-        enabled = true;
-        LoadServerData();
+        visible = true;
+        gameObject.SetActive(true);
+        SetupLobbyCamera();
+        if (profile != null && api != null && !profile.Loaded)
+            profile.LoadAll(api, (err) => { if (err != null) message = err; });
+        ApplyAvatarSkin();
     }
 
-    /// <summary>Esconde o lobby para a partida: destrói o palco, devolve a câmera e desliga a tela.</summary>
-    public void HideForMatch()
+    public void Hide()
     {
-        if (stageRoot != null)
-        {
-            Destroy(stageRoot);
-            stageRoot = null;
-            avatarRoot = null;
-        }
-        RestoreCamera();
-        enabled = false;
+        visible = false;
+        gameObject.SetActive(false);
     }
 
-    private void LoadServerData()
+    void SetupLobbyCamera()
     {
-        BRProfile profile = BRProfile.Instance;
-        if (api == null || profile == null) return;
-
-        api.GetProfile((p, error) =>
-        {
-            if (error == null && p != null) profile.ApplyProfile(p);
-        });
-        api.GetShop((items, error) =>
-        {
-            shopLoaded = true;
-            if (error != null)
-            {
-                shopError = error;
-                shopItems = null;
-            }
-            else
-            {
-                shopError = null;
-                shopItems = items;
-            }
-        });
-        profile.RefreshInventory(api, (error) =>
-        {
-            inventoryLoaded = true;
-            inventoryError = error;
-        });
-        api.GetStatus((status, error) =>
-        {
-            if (error != null || status == null) return;
-            seasonName = status.SeasonName;
-            if (status.AnnouncementTexts != null && status.AnnouncementTexts.Length > 0)
-            {
-                announcements = string.Join("\n", status.AnnouncementTexts);
-            }
-        });
-        api.GetPass((info, error) =>
-        {
-            passLoaded = true;
-            if (error != null)
-            {
-                passError = error;
-                passInfo = null;
-            }
-            else
-            {
-                passError = null;
-                passInfo = info;
-            }
-        });
+        Camera cam = Camera.main;
+        if (cam == null) cam = FindObjectOfType<Camera>();
+        if (cam == null) return;
+        cam.transform.position = new Vector3(0f, 3.4f, -10.5f);
+        cam.fieldOfView = 52f;
+        cam.transform.LookAt(new Vector3(0f, 1.2f, 0f));
+        cam.backgroundColor = new Color(0.05f, 0.08f, 0.14f);
     }
 
-    /// <summary>Primeiro shader disponível na lista (nunca devolve nulo se
-    /// algum existir). Shader.Find devolve nulo no APK quando o shader foi
-    /// cortado do build — usar o resultado sem checar quebra o jogo.</summary>
-    private static Shader FindShader(params string[] names)
+    void Update()
     {
-        foreach (string n in names)
-        {
-            Shader s = Shader.Find(n);
-            if (s != null) return s;
-        }
-        return null;
+        if (!visible) return;
+        if (avatarGO != null)
+            avatarGO.transform.Rotate(0f, 25f * Time.deltaTime, 0f);
     }
 
-    private Material MakeMat(Color c, float metallic = 0f)
-    {
-        var shader = FindShader("Standard", "Diffuse");
-        if (shader == null) return null;
-        var m = new Material(shader);
-        m.color = c;
-        if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", metallic);
-        return m;
-    }
+    // ---- Palco 3D (com try/catch + fallback 2D) ----
 
-    private GameObject Shape(PrimitiveType type, string name, Transform parent, Vector3 pos, Vector3 scale, Color color)
+    void BuildStage()
     {
-        var g = GameObject.CreatePrimitive(type);
-        g.name = name;
-        g.transform.SetParent(parent, false);
-        g.transform.localPosition = pos;
-        g.transform.localScale = scale;
-        var r = g.GetComponent<Renderer>();
-        // Sem shader no build, mantém o material padrão da primitiva
-        // (branco, mas visível) em vez de quebrar a montagem do palco.
-        Material mat = MakeMat(color);
-        if (r != null && mat != null) r.material = mat;
-        var col = g.GetComponent<Collider>();
-        if (col) Destroy(col);
-        return g;
-    }
-
-    /// <summary>Monta o palco 3D com proteção: se qualquer parte falhar,
-    /// registra a falha e o lobby usa o fundo 2D — nunca fica só no escuro.</summary>
-    private void Build3DLobby()
-    {
+        if (stageBuilt) return;
+        stageBuilt = true;
         try
         {
-            backdropInScene = false;
-            stageBuildFailed = false;
-            Build3DLobbyImpl();
+            stageRoot = new GameObject("LobbyStage");
+            // Fundo da ilha como quad 3D atras do palco.
+            var bgQuad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            bgQuad.name = "LobbyBackgroundQuad";
+            bgQuad.transform.SetParent(stageRoot.transform, false);
+            bgQuad.transform.position = new Vector3(0f, 4f, 8f);
+            bgQuad.transform.localScale = new Vector3(30f, 17f, 1f);
+            if (bgTexture != null)
+                FF25Materials.ApplyTexture(bgQuad, bgTexture);
+
+            // Piso do palco.
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            floor.name = "StageFloor";
+            floor.transform.SetParent(stageRoot.transform, false);
+            floor.transform.position = new Vector3(0f, -0.25f, 0f);
+            floor.transform.localScale = new Vector3(14f, 0.5f, 10f);
+            FF25Materials.ApplyColor(floor, new Color(0.16f, 0.16f, 0.2f));
+
+            // Podio central com anel dourado.
+            var podium = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            podium.name = "Podium";
+            podium.transform.SetParent(stageRoot.transform, false);
+            podium.transform.position = new Vector3(0f, 0.4f, 0f);
+            podium.transform.localScale = new Vector3(2.4f, 0.8f, 2.4f);
+            FF25Materials.ApplyColor(podium, new Color(0.25f, 0.25f, 0.3f));
+
+            var ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            ring.name = "GoldenRing";
+            ring.transform.SetParent(stageRoot.transform, false);
+            ring.transform.position = new Vector3(0f, 0.82f, 0f);
+            ring.transform.localScale = new Vector3(2.6f, 0.06f, 2.6f);
+            FF25Materials.ApplyColor(ring, new Color(1f, 0.84f, 0f));
+
+            // Avatar principal no podio.
+            avatarGO = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            avatarGO.name = "LobbyAvatar";
+            avatarGO.transform.SetParent(stageRoot.transform, false);
+            avatarGO.transform.position = new Vector3(0f, 1.9f, 0f);
+            FF25Materials.ApplyColor(avatarGO, new Color(0.2f, 0.5f, 0.9f));
+
+            // Podios laterais com companheiros de esquadrado.
+            for (int i = 0; i < 2; i++)
+            {
+                float sx = i == 0 ? -4.5f : 4.5f;
+                var side = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                side.name = "SidePodium" + i;
+                side.transform.SetParent(stageRoot.transform, false);
+                side.transform.position = new Vector3(sx, 0.3f, 0f);
+                side.transform.localScale = new Vector3(1.8f, 0.6f, 1.8f);
+                FF25Materials.ApplyColor(side, new Color(0.2f, 0.2f, 0.26f));
+
+                var mate = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+                mate.name = "SquadMate" + i;
+                mate.transform.SetParent(stageRoot.transform, false);
+                mate.transform.position = new Vector3(sx, 1.55f, 0f);
+                FF25Materials.ApplyColor(mate, i == 0 ? new Color(0.85f, 0.3f, 0.3f) : new Color(0.3f, 0.8f, 0.4f));
+            }
+
+            // Caixas de loot e barris.
+            for (int i = 0; i < 3; i++)
+            {
+                var crate = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                crate.name = "LootCrate" + i;
+                crate.transform.SetParent(stageRoot.transform, false);
+                crate.transform.position = new Vector3(-5.5f + i * 1.4f, 0.4f, 3.2f);
+                crate.transform.localScale = new Vector3(0.8f, 0.8f, 0.8f);
+                FF25Materials.ApplyColor(crate, new Color(0.55f, 0.4f, 0.2f));
+            }
+            for (int i = 0; i < 2; i++)
+            {
+                var barrel = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                barrel.name = "Barrel" + i;
+                barrel.transform.SetParent(stageRoot.transform, false);
+                barrel.transform.position = new Vector3(5.5f, 0.6f, 3f - i * 1.5f);
+                barrel.transform.localScale = new Vector3(0.9f, 1.2f, 0.9f);
+                FF25Materials.ApplyColor(barrel, new Color(0.5f, 0.1f, 0.1f));
+            }
+
+            // Suporte de armas.
+            var rack = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            rack.name = "WeaponRack";
+            rack.transform.SetParent(stageRoot.transform, false);
+            rack.transform.position = new Vector3(6.2f, 0.7f, -2f);
+            rack.transform.localScale = new Vector3(0.3f, 1.4f, 2.4f);
+            FF25Materials.ApplyColor(rack, new Color(0.3f, 0.3f, 0.35f));
+
+            stageOk = true;
+            ApplyAvatarSkin();
         }
         catch (System.Exception e)
         {
-            Debug.LogError("[BRMainLobby] Falha ao montar o palco 3D: " + e);
-            stageBuildFailed = true;
-            backdropInScene = false;
+            Debug.LogWarning("[FF25] Falha ao montar palco 3D: " + e.Message);
+            stageOk = false;
+            if (stageRoot != null) stageRoot.SetActive(false);
         }
     }
 
-    private void Build3DLobbyImpl()
+    void ApplyAvatarSkin()
     {
-        stageRoot = new GameObject("BR_3D_LOBBY_STAGE");
-        var cam = Camera.main;
-        if (cam == null)
-        {
-            var cg = new GameObject("Main Camera");
-            cg.tag = "MainCamera";
-            cam = cg.AddComponent<Camera>();
-            cg.AddComponent<AudioListener>();
-        }
-        lobbyCamera = cam;
-        oldCamPos = cam.transform.position;
-        oldCamRot = cam.transform.rotation;
-        oldClearFlags = cam.clearFlags;
-        oldBgColor = cam.backgroundColor;
-        oldFov = cam.fieldOfView;
-        oldCameraSaved = true;
-        cam.transform.position = new Vector3(0, 3.4f, -10.5f);
-        cam.transform.rotation = Quaternion.Euler(9, 0, 0);
-        cam.clearFlags = CameraClearFlags.SolidColor;
-        cam.backgroundColor = new Color(0.035f, 0.075f, 0.12f);
-        cam.fieldOfView = 52;
+        if (avatarGO == null || profile == null) return;
+        profile.ApplySkinTo(avatarGO);
+    }
 
-        // A câmera de terceira pessoa não pode seguir o jogador no lobby.
-        if (cameraController == null) cameraController = FindObjectOfType<CameraController>();
-        if (cameraController != null) cameraController.enabled = false;
+    // ---- Estilos ----
 
-        // A imagem da ilha vira o fundo DENTRO da cena 3D, atrás do palco:
-        // antes ela era desenhada por cima de tudo na tela e escondia o
-        // palco, o avatar e os objetos — por isso o lobby parecia vazio.
-        // CUIDADO: Unlit/Texture é cortado do build quando nada o usa;
-        // Shader.Find sem checar devolve nulo e o `new Material(null)`
-        // derruba a montagem do palco inteiro (foi o que aconteceu no #11).
-        if (backgroundTexture != null)
+    void BuildStyles()
+    {
+        if (stylesBuilt) return;
+        stylesBuilt = true;
+        float scale = Mathf.Clamp(Screen.width / 1000f, 0.7f, 1.5f);
+
+        titleStyle = new GUIStyle(GUI.skin.label);
+        titleStyle.fontSize = Mathf.RoundToInt(34 * scale);
+        titleStyle.fontStyle = FontStyle.Bold;
+        titleStyle.normal.textColor = Color.white;
+        titleStyle.alignment = TextAnchor.MiddleLeft;
+
+        labelStyle = new GUIStyle(GUI.skin.label);
+        labelStyle.fontSize = Mathf.RoundToInt(18 * scale);
+        labelStyle.normal.textColor = Color.white;
+        labelStyle.wordWrap = true;
+        labelStyle.alignment = TextAnchor.MiddleLeft;
+
+        smallStyle = new GUIStyle(GUI.skin.label);
+        smallStyle.fontSize = Mathf.RoundToInt(15 * scale);
+        smallStyle.normal.textColor = new Color(0.85f, 0.85f, 0.9f);
+        smallStyle.wordWrap = true;
+        smallStyle.alignment = TextAnchor.MiddleLeft;
+
+        buttonStyle = new GUIStyle(GUI.skin.button);
+        buttonStyle.fontSize = Mathf.RoundToInt(18 * scale);
+        buttonStyle.fontStyle = FontStyle.Bold;
+        buttonStyle.normal.textColor = Color.white;
+        buttonStyle.alignment = TextAnchor.MiddleCenter;
+
+        boxStyle = new GUIStyle(GUI.skin.box);
+        boxStyle.fontSize = Mathf.RoundToInt(16 * scale);
+        boxStyle.normal.textColor = Color.white;
+        boxStyle.alignment = TextAnchor.MiddleLeft;
+        boxStyle.wordWrap = true;
+    }
+
+    int TabFontSize(float tabWidth)
+    {
+        return Mathf.Clamp(Mathf.RoundToInt(tabWidth / 11f), 12, 22);
+    }
+
+    // ---- OnGUI ----
+
+    void OnGUI()
+    {
+        if (!visible) return;
+        BuildStyles();
+        if (bgTexture == null)
+            bgTexture = Resources.Load<Texture2D>("FF25_LobbyBackground");
+
+        // Fallback 2D: se o palco falhou, a imagem da ilha cobre a tela.
+        if (!stageOk && bgTexture != null)
+            GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), bgTexture, ScaleMode.ScaleToFit);
+
+        float margin = 16f;
+        float topH = 64f;
+
+        // Cabecalho: nome + diamantes + nivel.
+        string who = profile != null && profile.Loaded
+            ? (string.IsNullOrEmpty(profile.displayName) ? profile.username : profile.displayName)
+            : "FF 25";
+        string verified = profile != null && profile.verified ? " ✔" : "";
+        string header = who + verified + "   •   💎 " + (profile != null ? profile.diamonds : 0)
+            + "   •   Nv. " + (profile != null ? profile.level : 0);
+        GUI.Label(new Rect(margin, 8f, Screen.width - margin * 2f, 44f), header, titleStyle);
+
+        // Abas: largura calculada para as 7 caberem sem cortar o texto.
+        float tabsY = topH;
+        float tabH = 46f;
+        float tabW = (Screen.width - margin * 2f) / Tabs.Length;
+        tabStyle = new GUIStyle(GUI.skin.button);
+        tabStyle.fontSize = TabFontSize(tabW);
+        tabStyle.fontStyle = FontStyle.Bold;
+        tabStyle.normal.textColor = Color.white;
+        tabStyle.alignment = TextAnchor.MiddleCenter;
+        for (int i = 0; i < Tabs.Length; i++)
         {
-            Shader bgShader = FindShader("Unlit/Texture", "Standard", "Diffuse");
-            if (bgShader != null)
+            Rect r = new Rect(margin + i * tabW, tabsY, tabW - 4f, tabH);
+            if (GUI.Button(r, Tabs[i], tabStyle))
             {
-                var backdrop = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                backdrop.name = "Lobby_Backdrop";
-                backdrop.transform.SetParent(stageRoot.transform, false);
-                backdrop.transform.localPosition = new Vector3(0, 4.5f, 7.5f);
-                backdrop.transform.localRotation = Quaternion.Euler(0, 180, 0);
-                backdrop.transform.localScale = new Vector3(38, 21, 1);
-                var backdropMat = new Material(bgShader);
-                backdropMat.mainTexture = backgroundTexture;
-                backdrop.GetComponent<Renderer>().material = backdropMat;
-                Destroy(backdrop.GetComponent<Collider>());
-                backdropInScene = true;
+                tab = i;
+                scrollPos = Vector2.zero;
+                if (tab == 3) LoadShop();
+                if (tab == 4) LoadPass();
+                if (tab == 5) LoadStatus();
             }
         }
 
-        // Chão do palco.
-        Shape(PrimitiveType.Cube, "Lobby_Floor", stageRoot.transform, new Vector3(0, -0.5f, 0), new Vector3(34, 0.3f, 18), new Color(0.03f, 0.07f, 0.1f));
-        Shape(PrimitiveType.Cylinder, "Lobby_Podium", stageRoot.transform, new Vector3(0, -0.18f, 0), new Vector3(4.8f, 0.35f, 4.8f), new Color(0.055f, 0.12f, 0.17f));
-        Shape(PrimitiveType.Cylinder, "Podium_Ring", stageRoot.transform, new Vector3(0, -0.02f, 0), new Vector3(4.2f, 0.08f, 4.2f), new Color(0.95f, 0.75f, 0.25f));
-        // Pódios laterais com os companheiros de esquadrão.
-        Shape(PrimitiveType.Cylinder, "Podium_Left", stageRoot.transform, new Vector3(-4.2f, -0.24f, 0.6f), new Vector3(2.4f, 0.24f, 2.4f), new Color(0.05f, 0.1f, 0.15f));
-        Shape(PrimitiveType.Cylinder, "Podium_Right", stageRoot.transform, new Vector3(4.2f, -0.24f, 0.6f), new Vector3(2.4f, 0.24f, 2.4f), new Color(0.05f, 0.1f, 0.15f));
-        // Caixas de loot e barris espalhados pelo palco.
-        Shape(PrimitiveType.Cube, "Crate_Left", stageRoot.transform, new Vector3(-6.2f, 0.15f, 2.6f), new Vector3(1.2f, 1.2f, 1.2f), new Color(0.45f, 0.32f, 0.12f));
-        Shape(PrimitiveType.Cube, "Crate_LeftTop", stageRoot.transform, new Vector3(-6.2f, 0.95f, 2.6f), new Vector3(0.8f, 0.5f, 0.8f), new Color(0.55f, 0.4f, 0.16f));
-        Shape(PrimitiveType.Cube, "Crate_Right", stageRoot.transform, new Vector3(6.4f, 0.15f, 2.2f), new Vector3(1.2f, 1.2f, 1.2f), new Color(0.45f, 0.32f, 0.12f));
-        Shape(PrimitiveType.Cylinder, "Barrel_Left", stageRoot.transform, new Vector3(-7.2f, 0.1f, -0.8f), new Vector3(0.9f, 1.1f, 0.9f), new Color(0.16f, 0.28f, 0.2f));
-        Shape(PrimitiveType.Cylinder, "Barrel_Right", stageRoot.transform, new Vector3(7.4f, 0.1f, -0.4f), new Vector3(0.9f, 1.1f, 0.9f), new Color(0.28f, 0.16f, 0.14f));
-        // Suporte de armas: duas armas cruzadas encostadas num suporte.
-        Shape(PrimitiveType.Cube, "Rack_Post", stageRoot.transform, new Vector3(5.6f, 0.7f, 3.6f), new Vector3(0.16f, 1.4f, 0.16f), new Color(0.1f, 0.1f, 0.12f));
-        var rifle1 = Shape(PrimitiveType.Cube, "Rifle_1", stageRoot.transform, new Vector3(5.35f, 0.9f, 3.6f), new Vector3(0.12f, 1.7f, 0.12f), new Color(0.12f, 0.12f, 0.14f));
-        rifle1.transform.localRotation = Quaternion.Euler(0, 0, 18);
-        var rifle2 = Shape(PrimitiveType.Cube, "Rifle_2", stageRoot.transform, new Vector3(5.85f, 0.9f, 3.6f), new Vector3(0.12f, 1.7f, 0.12f), new Color(0.12f, 0.12f, 0.14f));
-        rifle2.transform.localRotation = Quaternion.Euler(0, 0, -18);
-        // Luzes verticais na frente do fundo.
-        for (int i = 0; i < 7; i++)
-        {
-            float x = -6 + i * 2;
-            Shape(PrimitiveType.Cube, "WallLight_" + i, stageRoot.transform, new Vector3(x, 5.4f, 5.2f), new Vector3(0.08f, 2.4f, 0.08f), new Color(0.05f, 0.65f, 0.9f));
-        }
-        avatarRoot = new GameObject("Lobby_Player_Character");
-        avatarRoot.transform.SetParent(stageRoot.transform, false);
-        avatarRoot.transform.localPosition = new Vector3(0, 0.15f, 0);
-        BuildAvatar(avatarRoot.transform);
-        // Companheiros de esquadrão nos pódios laterais.
-        var mateLeft = new GameObject("Lobby_Squadmate_Left");
-        mateLeft.transform.SetParent(stageRoot.transform, false);
-        mateLeft.transform.localPosition = new Vector3(-4.2f, -0.1f, 0.6f);
-        mateLeft.transform.localScale = new Vector3(0.85f, 0.85f, 0.85f);
-        BuildAvatar(mateLeft.transform, new Color(0.75f, 0.25f, 0.2f));
-        var mateRight = new GameObject("Lobby_Squadmate_Right");
-        mateRight.transform.SetParent(stageRoot.transform, false);
-        mateRight.transform.localPosition = new Vector3(4.2f, -0.1f, 0.6f);
-        mateRight.transform.localScale = new Vector3(0.85f, 0.85f, 0.85f);
-        BuildAvatar(mateRight.transform, new Color(0.2f, 0.6f, 0.25f));
+        // Painel da aba.
+        float panelY = tabsY + tabH + 10f;
+        float panelH = Screen.height - panelY - 14f;
+        Rect panel = new Rect(margin, panelY, Screen.width - margin * 2f, panelH);
+        GUI.Box(panel, "");
+        Rect inner = new Rect(panel.x + 14f, panel.y + 10f, panel.width - 28f, panel.height - 20f);
 
-        var light = FindObjectOfType<Light>();
-        if (light == null)
+        switch (tab)
         {
-            var l = new GameObject("Lobby_KeyLight").AddComponent<Light>();
-            l.type = LightType.Directional;
-            l.intensity = 1.35f;
-            l.transform.rotation = Quaternion.Euler(42, -28, 0);
+            case 0: DrawHome(inner); break;
+            case 1: DrawCharacter(inner); break;
+            case 2: DrawVault(inner); break;
+            case 3: DrawShop(inner); break;
+            case 4: DrawPasses(inner); break;
+            case 5: DrawEvents(inner); break;
+            case 6: DrawSettings(inner); break;
         }
-        RenderSettings.ambientLight = new Color(0.48f, 0.54f, 0.62f);
+
+        if (!string.IsNullOrEmpty(message))
+            GUI.Label(new Rect(margin, Screen.height - 30f, Screen.width - margin * 2f, 24f), message, smallStyle);
     }
 
-    private void BuildAvatar(Transform root)
+    void DrawHome(Rect r)
     {
-        Color suit = BRProfile.Instance != null ? BRProfile.Instance.CurrentSkinColor : new Color(0.12f, 0.42f, 0.72f);
-        BuildAvatar(root, suit);
-    }
-
-    private void BuildAvatar(Transform root, Color suit)
-    {
-        Shape(PrimitiveType.Capsule, "Body", root, new Vector3(0, 1.35f, 0), new Vector3(0.72f, 0.95f, 0.42f), suit);
-        Shape(PrimitiveType.Sphere, "Head", root, new Vector3(0, 2.55f, 0), new Vector3(0.43f, 0.48f, 0.4f), new Color(0.72f, 0.55f, 0.42f));
-        Shape(PrimitiveType.Cube, "ChestRig", root, new Vector3(0, 1.48f, -0.22f), new Vector3(0.58f, 0.55f, 0.12f), new Color(0.08f, 0.12f, 0.16f));
-        Shape(PrimitiveType.Cube, "LeftArm", root, new Vector3(-0.53f, 1.48f, 0), new Vector3(0.22f, 0.78f, 0.25f), suit);
-        Shape(PrimitiveType.Cube, "RightArm", root, new Vector3(0.53f, 1.48f, 0), new Vector3(0.22f, 0.78f, 0.25f), suit);
-        Shape(PrimitiveType.Cube, "LeftLeg", root, new Vector3(-0.2f, 0.48f, 0), new Vector3(0.27f, 0.85f, 0.32f), new Color(0.12f, 0.15f, 0.19f));
-        Shape(PrimitiveType.Cube, "RightLeg", root, new Vector3(0.2f, 0.48f, 0), new Vector3(0.27f, 0.85f, 0.32f), new Color(0.12f, 0.15f, 0.19f));
-        Shape(PrimitiveType.Cube, "Belt", root, new Vector3(0, 0.92f, 0), new Vector3(0.72f, 0.16f, 0.42f), new Color(0.07f, 0.08f, 0.1f));
-    }
-
-    private void RefreshAvatar()
-    {
-        if (avatarRoot == null) return;
-        foreach (Transform c in avatarRoot.transform) Destroy(c.gameObject);
-        BuildAvatar(avatarRoot.transform);
-    }
-
-    /// <summary>O avatar gira devagar no pódio, como vitrine de personagem.</summary>
-    private void Update()
-    {
-        if (avatarRoot != null)
+        float y = r.y;
+        GUI.Label(new Rect(r.x, y, r.width, 30f), "BEM-VINDO AO FF 25", labelStyle);
+        y += 36f;
+        if (profile != null && profile.Loaded)
         {
-            avatarRoot.transform.Rotate(0, 18f * Time.deltaTime, 0);
-        }
-    }
-
-    private void RestoreCamera()
-    {
-        if (lobbyCamera != null && oldCameraSaved)
-        {
-            lobbyCamera.transform.position = oldCamPos;
-            lobbyCamera.transform.rotation = oldCamRot;
-            lobbyCamera.clearFlags = oldClearFlags;
-            lobbyCamera.backgroundColor = oldBgColor;
-            lobbyCamera.fieldOfView = oldFov;
-        }
-        if (cameraController == null) cameraController = FindObjectOfType<CameraController>();
-        if (cameraController != null) cameraController.enabled = true;
-    }
-
-    private void InitStyles()
-    {
-        uiScale = Mathf.Clamp(Screen.width / 1000f, 0.72f, 1.45f);
-        title = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(30 * uiScale), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft };
-        title.normal.textColor = Color.white;
-        subtitle = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(13 * uiScale), alignment = TextAnchor.MiddleLeft };
-        subtitle.normal.textColor = new Color(0.72f, 0.85f, 0.91f);
-        wrap = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(13 * uiScale), wordWrap = true };
-        wrap.normal.textColor = new Color(0.72f, 0.85f, 0.91f);
-        button = new GUIStyle(GUI.skin.button) { fontSize = Mathf.RoundToInt(15 * uiScale), fontStyle = FontStyle.Bold };
-        tiny = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(11 * uiScale), alignment = TextAnchor.MiddleCenter };
-        tiny.normal.textColor = Color.white;
-        header = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(16 * uiScale), fontStyle = FontStyle.Bold };
-        header.normal.textColor = Color.white;
-        card = new GUIStyle(GUI.skin.box);
-        // Botões das abas: fonte menor para caberem 7 abas sem cortar o texto.
-        navButton = new GUIStyle(GUI.skin.button) { fontSize = Mathf.RoundToInt(12 * uiScale), fontStyle = FontStyle.Bold };
-    }
-
-    private void OnGUI()
-    {
-        Cursor.lockState = CursorLockMode.None;
-        Cursor.visible = true;
-        if (title == null) InitStyles();
-
-        float w = Screen.width, h = Screen.height;
-        // Se o painel 3D não foi criado (ou falhou), a imagem volta a ser
-        // desenhada na tela: o lobby nunca fica só no fundo escuro.
-        if ((!backdropInScene || stageBuildFailed) && backgroundTexture != null)
-        {
-            GUI.color = Color.white;
-            GUI.DrawTexture(new Rect(0, 0, w, h), backgroundTexture, ScaleMode.ScaleAndCrop, false);
-            GUI.color = new Color(0.008f, 0.025f, 0.045f, 0.34f);
-            GUI.DrawTexture(new Rect(0, 0, w, h), Texture2D.whiteTexture);
-        }
-        GUI.color = new Color(0.015f, 0.035f, 0.06f, 0.92f);
-        GUI.DrawTexture(new Rect(0, 0, w, h * 0.16f), Texture2D.whiteTexture);
-        GUI.color = new Color(0.015f, 0.035f, 0.06f, 0.86f);
-        GUI.DrawTexture(new Rect(0, h * 0.84f, w, h * 0.16f), Texture2D.whiteTexture);
-        GUI.color = Color.white;
-
-        BRProfile p = BRProfile.Instance;
-        GUI.Label(new Rect(22, 10, w * 0.4f, 42), "FF 25", title);
-        GUI.Label(new Rect(25, 49, w * 0.4f, 22), "BATTLE ROYALE ONLINE  •  SOBREVIVA. VENÇA.", subtitle);
-
-        string rightHeader = "◆ " + (p != null ? p.Diamonds : 0) + " DIAMANTES";
-        if (p != null && p.Verified) rightHeader += "   ✔ VERIFICADO";
-        GUI.Label(new Rect(w - 340, 18, 320, 30), rightHeader, header);
-        GUI.Label(new Rect(w - 340, 48, 320, 22),
-            p != null ? p.DisplayName + "  •  Nv. " + p.Level : "Carregando perfil...", subtitle);
-
-        float navY = h * 0.16f;
-        string[] nav = { "INÍCIO", "PERSONAGEM", "COFRE", "LOJA", "PASSES", "EVENTOS", "AJUSTES" };
-        for (int i = 0; i < nav.Length; i++)
-        {
-            float bw = Mathf.Min(150, (w - 28 - (nav.Length - 1) * 5) / nav.Length);
-            if (GUI.Button(new Rect(14 + i * (bw + 5), navY, bw, 34), nav[i], navButton))
-            {
-                page = (Page)i;
-                itemScroll = Vector2.zero;
-                selectedSeason = -1;
-                passScroll = Vector2.zero;
-            }
-        }
-
-        Rect panel = new Rect(18, h * 0.27f, Mathf.Min(340, w * 0.37f), h * 0.49f);
-        GUI.color = new Color(0.015f, 0.045f, 0.07f, 0.84f);
-        GUI.Box(panel, GUIContent.none, card);
-        GUI.color = Color.white;
-
-        switch (page)
-        {
-            case Page.Home:
-                DrawHome(panel, p);
-                break;
-            case Page.Character:
-                GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "PERSONAGEM", header);
-                DrawItemList(panel, ItemFilter.SkinsAndCharacters);
-                break;
-            case Page.Vault:
-                GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "COFRE / COLEÇÃO", header);
-                DrawItemList(panel, ItemFilter.OwnedOnly);
-                break;
-            case Page.Store:
-                GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "LOJA", header);
-                DrawItemList(panel, ItemFilter.All);
-                break;
-            case Page.Passes:
-                DrawPasses(panel);
-                break;
-            case Page.Events:
-                DrawEvents(panel);
-                break;
-            case Page.Settings:
-                DrawSettings(panel, p);
-                break;
-        }
-        if (!string.IsNullOrEmpty(shopStatus))
-        {
-            GUI.Label(new Rect(panel.x + 14, panel.y + panel.height - 26, panel.width - 28, 22), shopStatus, subtitle);
-        }
-        GUI.Label(new Rect(w * 0.42f, h * 0.79f, w * 0.55f, 24), "PERSONAGEM EM DESTAQUE", tiny);
-        GUI.Label(new Rect(15, h - 31, w - 30, 24), "FF 25  •  LOBBY ONLINE", tiny);
-    }
-
-    private void DrawHome(Rect panel, BRProfile p)
-    {
-        GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "BATALHA ROYALE", header);
-        GUI.Label(new Rect(panel.x + 16, panel.y + 49, panel.width - 30, 24), "Modo de jogo", subtitle);
-        string[] modes = { "CLÁSSICO  •  SOLO", "CLÁSSICO  •  DUO", "CLÁSSICO  •  SQUAD" };
-        for (int i = 0; i < modes.Length; i++)
-        {
-            int m = i;
-            if (GUI.Button(new Rect(panel.x + 16, panel.y + 80 + i * 46, panel.width - 32, 40),
-                selectedMode == m ? "▶  " + modes[m] : modes[m], button))
-            {
-                selectedMode = m;
-            }
-        }
-        string info = p != null
-            ? "Nível " + p.Level + "   •   Patente: " + p.RankTier + " (" + p.RankPoints + " pts)"
-            : "Carregando perfil...";
-        GUI.Label(new Rect(panel.x + 16, panel.y + 222, panel.width - 32, 22), info, subtitle);
-        if (p != null)
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 246, panel.width - 32, 22),
-                "⚔ " + p.Kills + " abates   •   🏆 " + p.Wins + " vitórias   •   🎮 " + p.Matches + " partidas", subtitle);
-        }
-        if (!string.IsNullOrEmpty(seasonName))
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 270, panel.width - 32, 22), "Temporada: " + seasonName, subtitle);
-        }
-        if (GUI.Button(new Rect(panel.x + 16, panel.y + panel.height - 62, panel.width - 32, 48), "COMEÇAR", button))
-        {
-            StartBattle();
-        }
-    }
-
-    private enum ItemFilter { All, SkinsAndCharacters, OwnedOnly }
-
-    /// <summary>Lista de itens do servidor com comprar/equipar (com rolagem).</summary>
-    private void DrawItemList(Rect panel, ItemFilter filter)
-    {
-        BRProfile p = BRProfile.Instance;
-        if (!shopLoaded || !inventoryLoaded)
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 32, 60), "Carregando itens do servidor...", subtitle);
-            return;
-        }
-
-        // Fonte da verdade: a loja do servidor; sem ela, o catálogo local (mesmos 12 itens).
-        SkinDef[] defs = SkinCatalog.All;
-        if (shopItems != null && shopItems.Length > 0)
-        {
-            defs = new SkinDef[shopItems.Length];
-            for (int i = 0; i < shopItems.Length; i++)
-            {
-                ShopItem s = shopItems[i];
-                SkinDef local = SkinCatalog.Find(s.id);
-                defs[i] = new SkinDef(s.id, s.name, s.type, s.price,
-                    local != null ? local.rarity : string.Empty,
-                    local != null ? local.color : Color.white);
-            }
-        }
-
-        // Aplica o filtro.
-        int count = 0;
-        for (int i = 0; i < defs.Length; i++) if (PassesFilter(defs[i], filter, p)) count++;
-
-        if (count == 0)
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 32, 60),
-                filter == ItemFilter.OwnedOnly
-                    ? "Você ainda não possui itens. Compre na LOJA!"
-                    : "Nenhum item nesta categoria.", subtitle);
-            return;
-        }
-
-        Rect viewRect = new Rect(panel.x + 14, panel.y + 55, panel.width - 28, panel.height - 95);
-        Rect contentRect = new Rect(0, 0, viewRect.width - 8, count * 43);
-        itemScroll = GUI.BeginScrollView(viewRect, itemScroll, contentRect);
-        int row = 0;
-        for (int i = 0; i < defs.Length; i++)
-        {
-            SkinDef def = defs[i];
-            if (!PassesFilter(def, filter, p)) continue;
-            float yy = row * 43;
-            bool owned = p != null && p.OwnsItem(def.id);
-            bool equipped = p != null && p.IsEquipped(def.id);
-            string label = def.name + "  •  💎 " + def.price;
-            if (!string.IsNullOrEmpty(def.rarity)) label += "  •  " + def.rarity;
-            GUI.Label(new Rect(2, yy + 6, viewRect.width - 118, 30), label, subtitle);
-            string action = equipped ? "EQUIPADO ✔" : owned ? "USAR" : "COMPRAR";
-            GUI.enabled = !equipped;
-            if (GUI.Button(new Rect(viewRect.width - 112, yy, 104, 36), action, button))
-            {
-                if (owned) EquipItem(def);
-                else BuyItem(def);
-            }
-            GUI.enabled = true;
-            row++;
-        }
-        GUI.EndScrollView();
-
-        if (!string.IsNullOrEmpty(shopError))
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + panel.height - 52, panel.width - 32, 22),
-                "⚠️ Sem conexão: " + shopError, subtitle);
-        }
-    }
-
-    private bool PassesFilter(SkinDef def, ItemFilter filter, BRProfile p)
-    {
-        switch (filter)
-        {
-            case ItemFilter.SkinsAndCharacters:
-                return def.type == "skin" || def.type == "personagem";
-            case ItemFilter.OwnedOnly:
-                return p != null && p.OwnsItem(def.id);
-            default:
-                return true;
-        }
-    }
-
-    private void BuyItem(SkinDef def)
-    {
-        if (api == null)
-        {
-            shopStatus = "Sem conexão com o servidor.";
-            return;
-        }
-        shopStatus = "Comprando " + def.name + "...";
-        api.BuyItem(def.id, (profile, error) =>
-        {
-            if (error != null)
-            {
-                shopStatus = "Falha na compra: " + error;
-                return;
-            }
-            shopStatus = "Compra concluída! ✅ " + def.name;
-            if (profile != null && BRProfile.Instance != null) BRProfile.Instance.ApplyProfile(profile);
-            if (BRProfile.Instance != null)
-            {
-                BRProfile.Instance.RefreshInventory(api, (invError) =>
-                {
-                    if (invError != null) shopStatus = "Comprado, mas não deu para atualizar o cofre: " + invError;
-                });
-            }
-        });
-    }
-
-    private void EquipItem(SkinDef def)
-    {
-        if (api == null)
-        {
-            shopStatus = "Sem conexão com o servidor.";
-            return;
-        }
-        shopStatus = "Equipando " + def.name + "...";
-        api.EquipItem(def.id, def.type, (equipped, error) =>
-        {
-            if (error != null)
-            {
-                shopStatus = "Falha ao equipar: " + error;
-                return;
-            }
-            shopStatus = "Equipado: " + def.name + " ✅";
-            RefreshAvatar();
-            // Aplica a aparência no jogador real da partida.
-            MatchManager match = FindObjectOfType<MatchManager>();
-            if (match != null && match.localPlayer != null)
-            {
-                SkinCatalog.ApplyToPlayer(match.localPlayer, equipped);
-            }
-            if (BRProfile.Instance != null)
-            {
-                api.GetProfile((profile, profileError) =>
-                {
-                    if (profileError == null && profile != null) BRProfile.Instance.ApplyProfile(profile);
-                });
-                BRProfile.Instance.RefreshInventory(api, null);
-            }
-        });
-    }
-
-    /// <summary>Hall das Temporadas: lista as 9 temporadas (2017–2025) ou,
-    /// com uma selecionada, os 10 níveis dela com o botão de resgate.
-    /// Tudo vem do servidor (GET /api/pass); o resgate valida no servidor
-    /// (POST /api/pass/claim). Temas e nomes das temporadas são originais
-    /// do FF 25 — nada aqui copia passes do Free Fire.</summary>
-    private void DrawPasses(Rect panel)
-    {
-        if (!passLoaded)
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "HALL DAS TEMPORADAS", header);
-            GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 32, 60), "Carregando passes do servidor...", subtitle);
-            return;
-        }
-        if (passInfo == null || passInfo.seasons == null || passInfo.seasons.Length == 0)
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "HALL DAS TEMPORADAS", header);
-            GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 32, 60),
-                "Não foi possível carregar os passes." + (string.IsNullOrEmpty(passError) ? "" : "\n" + passError), subtitle);
-            return;
-        }
-        if (selectedSeason < 0)
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "HALL DAS TEMPORADAS", header);
-            DrawSeasonList(panel);
+            GUI.Label(new Rect(r.x, y, r.width, 28f),
+                "Vitórias: " + profile.wins + "    •    Abates: " + profile.kills + "    •    Partidas: " + profile.matches, labelStyle);
+            y += 34f;
+            GUI.Label(new Rect(r.x, y, r.width, 28f),
+                "Patente: " + (string.IsNullOrEmpty(profile.rankTier) ? "—" : profile.rankTier) +
+                "    •    Pontos: " + profile.rankPoints, labelStyle);
+            y += 40f;
         }
         else
         {
-            DrawSeasonDetail(panel);
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Carregando perfil do servidor...", smallStyle);
+            y += 40f;
+        }
+
+        GUI.Label(new Rect(r.x, y, r.width, 28f), "Modo de jogo:", labelStyle);
+        y += 32f;
+        string[] modes = { "solo", "duo", "squad" };
+        string[] modeLabels = { "SOLO", "DUO", "SQUAD" };
+        float bw = (r.width - 20f) / 3f;
+        for (int i = 0; i < 3; i++)
+        {
+            var style = new GUIStyle(buttonStyle);
+            if (selectedMode == modes[i]) style.normal.textColor = new Color(1f, 0.85f, 0.3f);
+            if (GUI.Button(new Rect(r.x + i * (bw + 10f), y, bw, 48f), modeLabels[i], style))
+                selectedMode = modes[i];
+        }
+        y += 62f;
+
+        if (GUI.Button(new Rect(r.x, y, r.width, 64f), "▶  COMEÇAR", buttonStyle))
+        {
+            if (bootstrap != null)
+                bootstrap.StartMatch(selectedMode);
+            else if (match != null)
+                match.StartOnlineMatch(selectedMode);
         }
     }
 
-    private void DrawSeasonList(Rect panel)
+    void DrawCharacter(Rect r)
     {
-        SeasonPassDto[] seasons = passInfo.seasons;
-        Rect viewRect = new Rect(panel.x + 14, panel.y + 55, panel.width - 28, panel.height - 95);
-        Rect contentRect = new Rect(0, 0, viewRect.width - 8, seasons.Length * 86);
-        passScroll = GUI.BeginScrollView(viewRect, passScroll, contentRect);
-        for (int i = 0; i < seasons.Length; i++)
+        float y = r.y;
+        GUI.Label(new Rect(r.x, y, r.width, 30f), "MEU PERSONAGEM", labelStyle);
+        y += 36f;
+        if (profile == null || !profile.Loaded)
         {
-            SeasonPassDto s = seasons[i];
-            float yy = i * 86;
-            GUI.Label(new Rect(2, yy, viewRect.width - 118, 24), s.year + " — " + s.name, header);
-            GUI.Label(new Rect(2, yy + 24, viewRect.width - 118, 30), s.theme, wrap);
-            // Barra de progresso da temporada (0..10).
-            GUI.color = new Color(0.02f, 0.06f, 0.09f, 0.9f);
-            GUI.DrawTexture(new Rect(2, yy + 58, viewRect.width - 118, 8), Texture2D.whiteTexture);
-            GUI.color = new Color(0.05f, 0.72f, 0.88f);
-            GUI.DrawTexture(new Rect(2, yy + 58, (viewRect.width - 118) * Mathf.Clamp01(s.level / 10f), 8), Texture2D.whiteTexture);
-            GUI.color = Color.white;
-            GUI.Label(new Rect(2, yy + 68, viewRect.width - 118, 18), "Nível " + s.level + "/10  •  " + s.ClaimedCount + " resgatados", subtitle);
-            int index = i;
-            if (GUI.Button(new Rect(viewRect.width - 112, yy + 22, 104, 36), "ABRIR", button))
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Carregando...", smallStyle);
+            return;
+        }
+        GUI.Label(new Rect(r.x, y, r.width, 28f), "Skin: " + SkinCatalog.NameOf(profile.EquippedSkinId, "Padrão"), labelStyle);
+        y += 32f;
+        GUI.Label(new Rect(r.x, y, r.width, 28f), "Personagem: " + SkinCatalog.NameOf(profile.EquippedPersonagemId, "Padrão"), labelStyle);
+        y += 32f;
+        GUI.Label(new Rect(r.x, y, r.width, 28f), "Arma: " + SkinCatalog.NameOf(profile.EquippedArmaId, "Padrão"), labelStyle);
+        y += 40f;
+
+        GUI.Label(new Rect(r.x, y, r.width, 28f), "Meus itens (toque em USAR para equipar):", labelStyle);
+        y += 32f;
+        scrollPos = GUI.BeginScrollView(new Rect(r.x, y, r.width, r.height - (y - r.y)), scrollPos,
+            new Rect(0, 0, r.width - 20f, Mathf.Max(100f, profile.ownedItems.Count * 52f)));
+        float iy = 0f;
+        foreach (string id in profile.ownedItems)
+        {
+            GUI.Label(new Rect(0, iy, r.width - 130f, 44f), SkinCatalog.NameOf(id, id), labelStyle);
+            if (GUI.Button(new Rect(r.width - 130f, iy, 110f, 44f), profile.IsEquipped(id) ? "EQUIPADO ✔" : "USAR", buttonStyle))
+                Equip(id);
+            iy += 52f;
+        }
+        GUI.EndScrollView();
+    }
+
+    void DrawVault(Rect r)
+    {
+        float y = r.y;
+        GUI.Label(new Rect(r.x, y, r.width, 30f), "COFRE", labelStyle);
+        y += 36f;
+        if (profile == null || !profile.Loaded)
+        {
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Carregando...", smallStyle);
+            return;
+        }
+        GUI.Label(new Rect(r.x, y, r.width, 28f), "Itens possuidos: " + profile.ownedItems.Count, labelStyle);
+        y += 34f;
+        scrollPos = GUI.BeginScrollView(new Rect(r.x, y, r.width, r.height - (y - r.y)), scrollPos,
+            new Rect(0, 0, r.width - 20f, Mathf.Max(100f, profile.ownedItems.Count * 40f)));
+        float iy = 0f;
+        foreach (string id in profile.ownedItems)
+        {
+            GUI.Label(new Rect(0, iy, r.width - 20f, 36f), "• " + SkinCatalog.NameOf(id, id), labelStyle);
+            iy += 40f;
+        }
+        GUI.EndScrollView();
+    }
+
+    void DrawShop(Rect r)
+    {
+        float y = r.y;
+        GUI.Label(new Rect(r.x, y, r.width, 30f), "LOJA", labelStyle);
+        y += 36f;
+        if (shopLoading)
+        {
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Carregando loja...", smallStyle);
+            return;
+        }
+        if (!string.IsNullOrEmpty(shopError))
+        {
+            GUI.Label(new Rect(r.x, y, r.width, 60f), shopError, smallStyle);
+            return;
+        }
+        // Itens do servidor; se o servidor nao responder, fallback do catalogo local.
+        List<ShopItemDto> items = new List<ShopItemDto>();
+        if (shopCache != null && shopCache.items.Count > 0)
+        {
+            items = shopCache.items;
+        }
+        else
+        {
+            foreach (var def in SkinCatalog.Items)
+                items.Add(new ShopItemDto { id = def.id, name = def.name, type = def.type, price = 0 });
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Loja offline: mostrando catálogo local.", smallStyle);
+            y += 32f;
+        }
+        scrollPos = GUI.BeginScrollView(new Rect(r.x, y, r.width, r.height - (y - r.y)), scrollPos,
+            new Rect(0, 0, r.width - 20f, Mathf.Max(100f, items.Count * 56f)));
+        float iy = 0f;
+        foreach (var item in items)
+        {
+            bool owned = profile != null && profile.Owns(item.id);
+            GUI.Label(new Rect(0, iy, r.width - 260f, 48f),
+                item.name + "  •  " + item.type + "  •  💎 " + item.price, labelStyle);
+            if (owned)
             {
-                selectedSeason = index;
-                passScroll = Vector2.zero;
+                if (GUI.Button(new Rect(r.width - 250f, iy, 110f, 48f),
+                    profile.IsEquipped(item.id) ? "EQUIPADO ✔" : "USAR", buttonStyle))
+                    Equip(item.id);
+            }
+            else
+            {
+                if (GUI.Button(new Rect(r.width - 250f, iy, 110f, 48f), "COMPRAR", buttonStyle))
+                    Buy(item.id);
+            }
+            iy += 56f;
+        }
+        GUI.EndScrollView();
+    }
+
+    void DrawPasses(Rect r)
+    {
+        float y = r.y;
+        GUI.Label(new Rect(r.x, y, r.width, 30f), "HALL DAS TEMPORADAS", labelStyle);
+        y += 36f;
+        if (passLoading)
+        {
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Carregando passes...", smallStyle);
+            return;
+        }
+        if (!string.IsNullOrEmpty(passError))
+        {
+            GUI.Label(new Rect(r.x, y, r.width, 60f), passError, smallStyle);
+            return;
+        }
+
+        // Seletor de temporada.
+        float sw = (r.width - 8f * 4f) / 5f;
+        for (int i = 0; i < Seasons.Length; i++)
+        {
+            int row = i / 5;
+            int col = i % 5;
+            var style = new GUIStyle(buttonStyle);
+            if (selectedSeason == i) style.normal.textColor = new Color(1f, 0.85f, 0.3f);
+            if (GUI.Button(new Rect(r.x + col * (sw + 8f), y + row * 52f, sw, 44f), Seasons[i].year.ToString(), style))
+                selectedSeason = i;
+        }
+        y += 112f;
+
+        var def = Seasons[selectedSeason];
+        GUI.Label(new Rect(r.x, y, r.width, 28f), def.year + " — " + def.name + " (" + def.theme + ")", labelStyle);
+        y += 32f;
+
+        SeasonPassDto season = null;
+        if (passCache != null)
+        {
+            foreach (var s in passCache.seasons)
+                if (s.year == def.year || s.name == def.name || s.id == def.year.ToString()) { season = s; break; }
+        }
+        int progress = season != null ? season.progress : 0;
+        GUI.Label(new Rect(r.x, y, r.width, 28f), "Progresso: nível " + progress + " de 10", labelStyle);
+        y += 34f;
+
+        scrollPos = GUI.BeginScrollView(new Rect(r.x, y, r.width, r.height - (y - r.y)), scrollPos,
+            new Rect(0, 0, r.width - 20f, 10 * 52f + 140f));
+        float iy = 0f;
+        for (int level = 1; level <= 10; level++)
+        {
+            PassReward reward = FindReward(season, level);
+            string desc = RewardText(reward, level);
+            bool claimed = season != null && season.claimed.Contains(level);
+            bool unlocked = level <= progress;
+            GUI.Label(new Rect(0, iy, r.width - 220f, 48f), "Nível " + level + " — " + desc, labelStyle);
+            if (claimed)
+            {
+                GUI.Label(new Rect(r.width - 210f, iy, 190f, 48f), "RESGATADO ✔", smallStyle);
+            }
+            else if (unlocked)
+            {
+                if (GUI.Button(new Rect(r.width - 210f, iy, 190f, 48f), "RESGATAR", buttonStyle))
+                    ClaimSeasonReward(season, level);
+            }
+            else
+            {
+                GUI.Label(new Rect(r.width - 210f, iy, 190f, 48f), "Nível " + level + " bloqueado", smallStyle);
+            }
+            iy += 52f;
+        }
+
+        // Passe classico (30 niveis) tambem visivel.
+        iy += 12f;
+        GUI.Label(new Rect(0, iy, r.width - 20f, 28f), "Passe clássico — nível " + (passCache != null ? passCache.level : 0) + " (30 níveis)", labelStyle);
+        iy += 34f;
+        if (passCache != null)
+        {
+            foreach (var rw in passCache.rewards)
+            {
+                bool claimed = passCache.claimed.Contains(rw.level);
+                GUI.Label(new Rect(0, iy, r.width - 220f, 44f), "Nível " + rw.level + " — " + RewardText(rw, rw.level), labelStyle);
+                if (claimed) GUI.Label(new Rect(r.width - 210f, iy, 190f, 44f), "RESGATADO ✔", smallStyle);
+                else if (rw.level <= passCache.level)
+                {
+                    if (GUI.Button(new Rect(r.width - 210f, iy, 190f, 44f), "RESGATAR", buttonStyle))
+                        ClaimSeasonReward(null, rw.level);
+                }
+                else GUI.Label(new Rect(r.width - 210f, iy, 190f, 44f), "Nível " + rw.level + " bloqueado", smallStyle);
+                iy += 50f;
             }
         }
         GUI.EndScrollView();
     }
 
-    private void DrawSeasonDetail(Rect panel)
+    void DrawEvents(Rect r)
     {
-        SeasonPassDto s = passInfo.seasons[selectedSeason];
-        BRProfile p = BRProfile.Instance;
-        int playerLevel = p != null ? p.Level : 1;
-        if (GUI.Button(new Rect(panel.x + 16, panel.y + 14, 92, 30), "◀ VOLTAR", button))
+        float y = r.y;
+        GUI.Label(new Rect(r.x, y, r.width, 30f), "EVENTOS", labelStyle);
+        y += 36f;
+        if (statusLoading)
         {
-            selectedSeason = -1;
-            passScroll = Vector2.zero;
-        }
-        GUI.Label(new Rect(panel.x + 116, panel.y + 14, panel.width - 132, 30), s.year + " — " + s.name, header);
-        GUI.Label(new Rect(panel.x + 16, panel.y + 48, panel.width - 32, 22),
-            "Seu progresso: nível " + s.level + "/10  •  Nível global: " + playerLevel, subtitle);
-        if (s.rewards == null || s.rewards.Length == 0)
-        {
-            GUI.Label(new Rect(panel.x + 16, panel.y + 78, panel.width - 32, 40), "Sem recompensas nesta temporada.", subtitle);
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Carregando...", smallStyle);
             return;
         }
-        Rect viewRect = new Rect(panel.x + 14, panel.y + 76, panel.width - 28, panel.height - 116);
-        Rect contentRect = new Rect(0, 0, viewRect.width - 8, s.rewards.Length * 43);
-        passScroll = GUI.BeginScrollView(viewRect, passScroll, contentRect);
-        for (int i = 0; i < s.rewards.Length; i++)
+        if (!statusLoaded || statusCache == null)
         {
-            PassReward r = s.rewards[i];
-            float yy = i * 43;
-            bool claimed = s.IsClaimed(r.level);
-            bool unlocked = playerLevel >= r.globalLevel;
-            GUI.Label(new Rect(2, yy + 6, viewRect.width - 118, 30), "Nv. " + r.level + " — " + SeasonRewardLabel(r), subtitle);
-            string action = claimed ? "RESGATADO ✔" : unlocked ? "RESGATAR" : "Nível " + r.globalLevel;
-            GUI.enabled = !claimed && unlocked;
-            if (GUI.Button(new Rect(viewRect.width - 112, yy, 104, 36), action, button))
-            {
-                ClaimSeasonReward(s, r);
-            }
-            GUI.enabled = true;
-        }
-        GUI.EndScrollView();
-    }
-
-    private string SeasonRewardLabel(PassReward r)
-    {
-        if (r == null) return "-";
-        if (r.type == "diamonds") return "◆ " + r.amount + " diamantes";
-        SkinDef def = SkinCatalog.Find(r.itemId);
-        if (def != null) return def.name;
-        return !string.IsNullOrEmpty(r.name) ? r.name : r.itemId;
-    }
-
-    private void ClaimSeasonReward(SeasonPassDto season, PassReward reward)
-    {
-        if (api == null)
-        {
-            shopStatus = "Sem conexão com o servidor.";
+            GUI.Label(new Rect(r.x, y, r.width, 60f), "Sem conexão com o servidor. Tente de novo.", smallStyle);
             return;
         }
-        shopStatus = "Resgatando " + SeasonRewardLabel(reward) + "...";
-        api.ClaimSeasonPassReward(season.id, reward.level, (profile, error) =>
+        GUI.Label(new Rect(r.x, y, r.width, 28f), "Temporada: " + (string.IsNullOrEmpty(statusCache.season) ? "—" : statusCache.season), labelStyle);
+        y += 34f;
+        GUI.Label(new Rect(r.x, y, r.width, 28f), "Jogadores online: " + statusCache.playersOnline, labelStyle);
+        y += 34f;
+        if (statusCache.maintenance)
         {
-            if (error != null)
-            {
-                shopStatus = "Falha no resgate: " + error;
-                return;
-            }
-            shopStatus = "Resgatado: " + SeasonRewardLabel(reward) + " ✅";
-            if (profile != null && BRProfile.Instance != null) BRProfile.Instance.ApplyProfile(profile);
-            if (BRProfile.Instance != null)
-            {
-                BRProfile.Instance.RefreshInventory(api, null);
-            }
-            // Atualiza a lista de resgatados sem sair da aba.
-            api.GetPass((info, passError) =>
-            {
-                if (passError == null && info != null) passInfo = info;
-            });
-        });
-    }
-
-    private void DrawEvents(Rect panel)
-    {
-        GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "EVENTOS", header);
-        string text = "";
-        if (!string.IsNullOrEmpty(seasonName)) text += "Temporada: " + seasonName + "\n\n";
-        if (!string.IsNullOrEmpty(announcements)) text += "📢 " + announcements + "\n\n";
-        if (string.IsNullOrEmpty(text)) text = "Nenhum evento ativo no momento.\nVolte depois para novidades da temporada.";
-        GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 30, panel.height - 70), text, subtitle);
-    }
-
-    private void DrawSettings(Rect panel, BRProfile p)
-    {
-        GUI.Label(new Rect(panel.x + 16, panel.y + 14, panel.width - 30, 30), "CONFIGURAÇÕES", header);
-        string text = "";
-        if (p != null && p.HasProfile)
-        {
-            text += "Conta: " + p.Username + " (" + p.DisplayName + ")\n";
-            text += "Patente: " + p.RankTier + " • Nv. " + p.Level + "\n";
-            text += "Diamantes: ◆ " + p.Diamonds + "\n";
-            text += "Verificado: " + (p.Verified ? "Sim ✔" : "Não") + "\n\n";
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "⚠ Manutenção em andamento.", labelStyle);
+            y += 34f;
         }
-        if (api != null) text += "Servidor: onrender.com\n";
-        text += "Idioma: Português";
-        GUI.Label(new Rect(panel.x + 16, panel.y + 55, panel.width - 30, 140), text, wrap);
-        if (GUI.Button(new Rect(panel.x + 16, panel.y + panel.height - 62, panel.width - 32, 48), "SAIR DA CONTA", button))
+        foreach (string ann in statusCache.announcements)
         {
-            if (bootstrap == null) bootstrap = FindObjectOfType<BRGameBootstrap>();
+            GUI.Label(new Rect(r.x, y, r.width, 56f), "• " + ann, smallStyle);
+            y += 58f;
+        }
+    }
+
+    void DrawSettings(Rect r)
+    {
+        float y = r.y;
+        GUI.Label(new Rect(r.x, y, r.width, 30f), "AJUSTES", labelStyle);
+        y += 36f;
+        if (profile != null && profile.Loaded)
+        {
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Conta: " + profile.username, labelStyle);
+            y += 32f;
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Nome: " + profile.displayName, labelStyle);
+            y += 32f;
+            GUI.Label(new Rect(r.x, y, r.width, 28f), "Cargo: " + (string.IsNullOrEmpty(profile.role) ? "jogador" : profile.role), labelStyle);
+            y += 40f;
+        }
+        string host = "battle-royale-2025-online.onrender.com";
+        GUI.Label(new Rect(r.x, y, r.width, 56f), "Servidor:\n" + host, smallStyle);
+        y += 62f;
+        if (GUI.Button(new Rect(r.x, y, 260f, 52f), "SAIR DA CONTA", buttonStyle))
+        {
             if (bootstrap != null) bootstrap.Logout();
         }
     }
 
-    private void StartBattle()
+    // ---- Dados ----
+
+    void LoadShop()
     {
-        string mode = selectedMode == 1 ? "duo" : selectedMode == 2 ? "squad" : "solo";
-        if (stageRoot != null)
+        if (shopLoaded || shopLoading || api == null) return;
+        shopLoading = true;
+        shopError = null;
+        api.GetShop((shop, err) =>
         {
-            Destroy(stageRoot);
-            stageRoot = null;
-            avatarRoot = null;
-        }
-        RestoreCamera();
-        enabled = false;
-        if (bootstrap == null) bootstrap = FindObjectOfType<BRGameBootstrap>();
-        if (bootstrap != null) bootstrap.StartMatch(mode);
+            shopLoading = false;
+            if (err != null) { shopError = err; return; }
+            shopCache = shop;
+            shopLoaded = true;
+            if (profile != null) profile.RefreshFrom(shop);
+        });
+    }
+
+    void LoadPass()
+    {
+        if (passLoaded || passLoading || api == null) return;
+        passLoading = true;
+        passError = null;
+        api.GetPass((pass, err) =>
+        {
+            passLoading = false;
+            if (err != null) { passError = err; return; }
+            passCache = pass;
+            passLoaded = true;
+        });
+    }
+
+    void LoadStatus()
+    {
+        if (statusLoading || api == null) return;
+        statusLoading = true;
+        api.GetStatus((st, err) =>
+        {
+            statusLoading = false;
+            if (err != null) { statusLoaded = false; return; }
+            statusCache = st;
+            statusLoaded = true;
+        });
+    }
+
+    void Buy(string itemId)
+    {
+        if (api == null) return;
+        api.BuyItem(itemId, (ok, err) =>
+        {
+            message = ok ? "Item comprado!" : (string.IsNullOrEmpty(err) ? "Não foi possível comprar." : err);
+            if (ok) { shopLoaded = false; LoadShop(); if (profile != null) profile.LoadAll(api, null); }
+        });
+    }
+
+    void Equip(string itemId)
+    {
+        if (api == null) return;
+        api.EquipItem(itemId, (ok, err) =>
+        {
+            message = ok ? "Item equipado!" : (string.IsNullOrEmpty(err) ? "Não foi possível equipar." : err);
+            if (ok && profile != null)
+            {
+                profile.LoadAll(api, (e) => ApplyAvatarSkin());
+                ApplyAvatarSkin();
+            }
+        });
+    }
+
+    void ClaimSeasonReward(SeasonPassDto season, int level)
+    {
+        if (api == null) return;
+        string seasonId = season != null ? season.id : null;
+        api.ClaimPassReward(seasonId, level, (ok, err) =>
+        {
+            message = ok ? "Recompensa resgatada!" : (string.IsNullOrEmpty(err) ? "Não foi possível resgatar." : err);
+            if (ok) { passLoaded = false; LoadPass(); if (profile != null) profile.LoadAll(api, null); }
+        });
+    }
+
+    static PassReward FindReward(SeasonPassDto season, int level)
+    {
+        if (season == null) return null;
+        foreach (var rw in season.rewards)
+            if (rw.level == level) return rw;
+        return null;
+    }
+
+    static string RewardText(PassReward rw, int level)
+    {
+        if (rw == null) return "—";
+        if (!string.IsNullOrEmpty(rw.itemId)) return SkinCatalog.NameOf(rw.itemId, rw.itemId);
+        if (rw.type == "diamonds" || rw.type == "diamante") return "💎 " + rw.amount + " diamantes";
+        if (rw.type == "xp") return rw.amount + " XP";
+        if (!string.IsNullOrEmpty(rw.type)) return rw.type + " " + rw.amount;
+        return "—";
     }
 }

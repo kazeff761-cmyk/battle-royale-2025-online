@@ -1,52 +1,52 @@
 'use strict';
-/**
- * Autenticação por token HMAC-SHA256 (sem dependência extra de JWT).
- * Formato: base64url(header) + '.' + base64url(payload) + '.' + base64url(sig)
- * payload: { sub, username, role, iat, exp } — expiração de 8h, emissor br2025.
- * Senhas: bcryptjs (hashSync/compareSync).
- */
+
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 
-const ISSUER = 'br2025';
-const TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
+const ROLE_RANK = { jogador: 0, suporte: 1, moderador: 2, administrador: 3, proprietario: 4 };
+const STAFF_ROLES = ['suporte', 'moderador', 'administrador', 'proprietario'];
+const TOKEN_TTL_MS = 8 * 3600 * 1000; // 8h
 
-function b64url(buf) {
-  return Buffer.from(buf).toString('base64url');
+function getJwtSecret() {
+  return process.env.JWT_SECRET || 'dev-jwt-secret-change-me';
 }
 
-function signToken(secret, user) {
-  const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const now = Date.now();
-  const payload = b64url(JSON.stringify({
-    iss: ISSUER,
+function b64url(input) {
+  return Buffer.from(input).toString('base64url');
+}
+
+// Token HMAC-SHA256: base64url(payload).base64url(sig)
+// payload: { sub, username, role, exp }
+function signToken(user) {
+  const payload = {
     sub: user.id,
     username: user.username,
     role: user.role,
-    iat: now,
-    exp: now + TOKEN_TTL_MS,
-  }));
-  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
-  return `${header}.${payload}.${sig}`;
+    exp: Date.now() + TOKEN_TTL_MS,
+  };
+  const payloadB64 = b64url(JSON.stringify(payload));
+  const sig = crypto.createHmac('sha256', getJwtSecret()).update(payloadB64).digest('base64url');
+  return `${payloadB64}.${sig}`;
 }
 
-function verifyToken(secret, token) {
-  if (!token || typeof token !== 'string') return null;
+function verifyToken(token) {
+  if (typeof token !== 'string') return null;
   const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const [header, payload, sig] = parts;
-  const expected = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  let data;
+  if (parts.length !== 2) return null;
+  const [payloadB64, sig] = parts;
+  const expected = crypto.createHmac('sha256', getJwtSecret()).update(payloadB64).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  let payload;
   try {
-    data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
   } catch {
     return null;
   }
-  if (data.iss !== ISSUER || typeof data.sub !== 'number' || Date.now() > data.exp) return null;
-  return data;
+  if (!payload || typeof payload.sub !== 'number' || !payload.username || !payload.role) return null;
+  if (typeof payload.exp !== 'number' || payload.exp <= Date.now()) return null;
+  return payload;
 }
 
 function hashPassword(password) {
@@ -54,62 +54,55 @@ function hashPassword(password) {
 }
 
 function checkPassword(password, hash) {
-  return bcrypt.compareSync(password, hash);
+  try {
+    return bcrypt.compareSync(password, hash);
+  } catch {
+    return false;
+  }
 }
 
-/** Middleware Express: exige Bearer válido e carrega o usuário do banco. */
-function requireAuth(db, secret) {
+// Middleware: exige Authorization: Bearer <token>. Anexa req.user {sub, username, role}.
+function authRequired(req, res, next) {
+  const header = req.headers.authorization || '';
+  const match = header.match(/^Bearer\s+(.+)$/);
+  const payload = match ? verifyToken(match[1]) : null;
+  if (!payload) {
+    return res.status(401).json({ error: 'unauthorized', message: 'Token inválido ou ausente.' });
+  }
+  req.user = payload;
+  return next();
+}
+
+// Middleware: exige papel mínimo na hierarquia
+// proprietario > administrador > moderador > suporte > jogador.
+function requireMinRole(role) {
   return (req, res, next) => {
-    const auth = req.headers.authorization || '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
-    const data = verifyToken(secret, token);
-    if (!data) return res.status(401).json({ error: 'unauthorized', message: 'Token inválido ou expirado.' });
-    const user = db.prepare('SELECT * FROM users WHERE id=?').get(data.sub);
-    if (!user) return res.status(401).json({ error: 'unauthorized', message: 'Usuário não encontrado.' });
-    req.user = user;
-    req.tokenData = data;
-    next();
+    const rank = ROLE_RANK[req.user.role] ?? 0;
+    if (rank < (ROLE_RANK[role] ?? 0)) {
+      return res.status(403).json({ error: 'forbidden', message: 'Sem permissão para esta ação.' });
+    }
+    return next();
   };
 }
 
-/**
- * Mapa de permissões por cargo (validado no servidor em cada rota).
- * proprietario: tudo. administrador: players/diamonds/rank/verified/items/
- * announcements/maintenance/staff-create-moderador-suporte (+ban, audit,
- * matches.read). moderador: ban/unban/announcements. suporte: somente
- * leitura de players e announcements.
- */
-const PERMS = {
-  proprietario: ['*'],
-  administrador: ['players.read', 'diamonds', 'rank', 'verified', 'items', 'announcements', 'maintenance', 'staff', 'audit', 'matches.read', 'ban'],
-  moderador: ['players.read', 'announcements', 'ban', 'matches.read'],
-  suporte: ['players.read', 'announcements.read', 'matches.read'],
-};
-
-function can(user, perm) {
-  if (!user) return false;
-  const list = PERMS[user.role] || [];
-  return list.includes('*') || list.includes(perm);
-}
-
-/** Middleware: exige uma das permissões listadas. */
-function requirePerm(...perms) {
+// Middleware: exige um dos papéis listados.
+function requireRole(...roles) {
   return (req, res, next) => {
-    if (!req.user) return res.status(401).json({ error: 'unauthorized' });
-    if (perms.some((p) => can(req.user, p))) return next();
-    return res.status(403).json({ error: 'forbidden', message: `O cargo ${req.user.role} não pode fazer isso.` });
+    if (!roles.includes(req.user.role)) {
+      return res.status(403).json({ error: 'forbidden', message: 'Sem permissão para esta ação.' });
+    }
+    return next();
   };
 }
 
 module.exports = {
-  ISSUER,
-  TOKEN_TTL_MS,
+  ROLE_RANK,
+  STAFF_ROLES,
   signToken,
   verifyToken,
   hashPassword,
   checkPassword,
-  requireAuth,
-  requirePerm,
-  can,
-  PERMS,
+  authRequired,
+  requireMinRole,
+  requireRole,
 };

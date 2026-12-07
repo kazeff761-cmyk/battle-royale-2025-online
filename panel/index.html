@@ -7,115 +7,204 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><h1>🎮 FF 25</h1><p>Painel Administrativo do Proprietário</p></header>
-<main>
-  <div id="msg"></div>
+<div id="app">
 
-  <!-- SETUP (só aparece na primeira execução, sem proprietário) -->
-  <section id="setupBox" class="card hidden">
-    <h2>Criar conta de proprietário</h2>
-    <p>Esta é a primeira execução. Crie a conta de proprietário com uma senha forte. Depois disso, ninguém mais poderá criar conta por aqui — só você cria contas de equipe dentro do painel.</p>
-    <input id="setupKey" type="password" placeholder="Chave de setup (OWNER_SETUP_KEY do servidor)" autocomplete="off">
-    <input id="setupUser" placeholder="Usuário do proprietário" autocomplete="username">
-    <input id="setupPass" type="password" placeholder="Senha (mín. 8 caracteres)" autocomplete="new-password">
-    <button id="setupBtn">Criar proprietário e entrar</button>
-    <button id="backToLoginBtn" class="small">Voltar ao login</button>
-  </section>
+  <!-- ============ TELA DE LOGIN ============ -->
+  <section id="login-screen" class="screen">
+    <div class="login-card">
+      <h1>FF 25</h1>
+      <p class="subtitle">Painel Administrativo</p>
 
-  <!-- LOGIN -->
-  <section id="loginBox" class="card hidden">
-    <h2>Entrar no painel</h2>
-    <input id="loginUser" placeholder="Usuário" autocomplete="username">
-    <input id="loginPass" type="password" placeholder="Senha" autocomplete="current-password">
-    <button id="loginBtn">Entrar</button>
-    <button id="showSetupBtn" class="small">Primeira vez? Criar conta de proprietário</button>
-  </section>
+      <form id="login-form">
+        <label for="login-username">Usuário</label>
+        <input id="login-username" type="text" autocomplete="username" required>
+        <label for="login-password">Senha</label>
+        <input id="login-password" type="password" autocomplete="current-password" required>
+        <button type="submit" class="btn btn-primary btn-block">Entrar</button>
+      </form>
 
-  <!-- PAINEL -->
-  <section id="panel" class="hidden">
-    <div class="topbar">
-      <span id="who"></span>
-      <button id="logoutBtn" class="small">Sair</button>
+      <p id="login-error" class="error" role="alert" hidden></p>
+
+      <hr>
+      <button id="show-setup-btn" type="button" class="btn btn-ghost btn-block">Primeira vez? Criar conta de proprietário</button>
+
+      <form id="setup-form" hidden>
+        <p class="hint">A chave de setup está nas variáveis de ambiente da hospedagem (SETUP_KEY). Esta conta só pode ser criada uma vez.</p>
+        <label for="setup-key">Chave de setup</label>
+        <input id="setup-key" type="password" autocomplete="off" required>
+        <label for="setup-username">Usuário do proprietário</label>
+        <input id="setup-username" type="text" autocomplete="off" required>
+        <label for="setup-password">Senha</label>
+        <input id="setup-password" type="password" autocomplete="new-password" required>
+        <button type="submit" class="btn btn-primary btn-block">Criar proprietário</button>
+        <p id="setup-error" class="error" role="alert" hidden></p>
+        <p id="setup-ok" class="ok" role="status" hidden></p>
+      </form>
     </div>
-    <nav class="tabs">
-      <button data-tab="players" class="active">Jogadores</button>
-      <button data-tab="items">Itens</button>
-      <button data-tab="matches">Partidas</button>
-      <button data-tab="notices">Avisos</button>
-      <button data-tab="staff">Equipe</button>
-      <button data-tab="audit">Auditoria</button>
-      <button data-tab="maintenance">Manutenção</button>
+  </section>
+
+  <!-- ============ PAINEL ============ -->
+  <section id="panel-screen" class="screen" hidden>
+    <header class="topbar">
+      <div class="brand">FF 25 <span>Painel Admin</span></div>
+      <div class="userbox">
+        <span id="current-user">—</span>
+        <button id="logout-btn" type="button" class="btn btn-ghost">Sair</button>
+      </div>
+    </header>
+
+    <nav class="tabs" id="tabs">
+      <button type="button" data-tab="dashboard" class="tab active">Dashboard</button>
+      <button type="button" data-tab="players" class="tab">Jogadores</button>
+      <button type="button" data-tab="staff" class="tab">Equipe</button>
+      <button type="button" data-tab="announcements" class="tab">Avisos</button>
+      <button type="button" data-tab="matches" class="tab">Partidas</button>
+      <button type="button" data-tab="audit" class="tab">Auditoria</button>
+      <button type="button" data-tab="maintenance" class="tab">Manutenção</button>
+      <button type="button" data-tab="backup" class="tab">Backup</button>
     </nav>
 
-    <section id="tab-players" class="tab card">
-      <h2>Jogadores</h2>
-      <div class="row">
-        <input id="searchQ" placeholder="Buscar por apelido ou tag...">
-        <button id="searchBtn">Buscar</button>
-        <input id="newNick" placeholder="Novo jogador (apelido)">
-        <button id="addPlayerBtn">Cadastrar jogador</button>
+    <main>
+      <p id="global-error" class="error" role="alert" hidden></p>
+      <p id="global-ok" class="ok" role="status" hidden></p>
+
+      <!-- Dashboard -->
+      <div id="tab-dashboard" class="tabpanel">
+        <div class="cards">
+          <div class="card"><span class="card-label">Jogadores</span><strong id="stat-players">—</strong></div>
+          <div class="card"><span class="card-label">Partidas registradas</span><strong id="stat-matches">—</strong></div>
+          <div class="card"><span class="card-label">Diamantes em circulação</span><strong id="stat-diamonds">—</strong></div>
+          <div class="card"><span class="card-label">Jogadores online</span><strong id="stat-online">—</strong></div>
+        </div>
+        <div class="card wide">
+          <h2>Temporada atual</h2>
+          <p><strong id="season-name">—</strong> <span id="season-id"></span></p>
+          <p>Termina em: <span id="season-ends">—</span></p>
+          <p>Manutenção: <strong id="maintenance-status">—</strong></p>
+        </div>
       </div>
-      <div id="playersList"></div>
-      <div id="playerDetail"></div>
-    </section>
 
-    <section id="tab-items" class="tab card hidden">
-      <h2>Catálogo de itens</h2>
-      <div class="row">
-        <input id="itemId" placeholder="ID do item (ex.: skin-lobo)">
-        <input id="itemName" placeholder="Nome (ex.: Skin Dourada)">
-        <select id="itemType"><option value="skin">Skin</option><option value="personagem">Personagem</option><option value="arma">Arma</option></select>
-        <input id="itemPrice" type="number" placeholder="Preço em diamantes">
-        <input id="itemRarity" placeholder="Raridade (ex.: Lendária)">
-        <button id="addItemBtn">Criar item</button>
+      <!-- Jogadores -->
+      <div id="tab-players" class="tabpanel" hidden>
+        <div class="toolbar">
+          <input id="player-search" type="search" placeholder="Buscar por nome ou usuário…" aria-label="Buscar jogador">
+          <select id="player-role-filter" aria-label="Filtrar por cargo">
+            <option value="">Todos os cargos</option>
+            <option value="jogador">Jogador</option>
+            <option value="moderador">Moderador</option>
+            <option value="suporte">Suporte</option>
+            <option value="administrador">Administrador</option>
+            <option value="proprietario">Proprietário</option>
+          </select>
+          <button id="player-search-btn" type="button" class="btn btn-primary">Buscar</button>
+        </div>
+        <div class="table-wrap">
+          <table id="players-table">
+            <thead>
+              <tr>
+                <th>Usuário</th><th>Nome</th><th>Cargo</th><th>Diamantes</th>
+                <th>Nível</th><th>Patente (pts)</th><th>Verificado</th><th>Banido</th><th>Ações</th>
+              </tr>
+            </thead>
+            <tbody id="players-body"><tr><td colspan="9">Carregando…</td></tr></tbody>
+          </table>
+        </div>
+        <p class="hint">Diamantes: digite um valor positivo para dar, ou negativo para tirar. O saldo nunca fica negativo.</p>
       </div>
-      <div id="catalogList"></div>
-    </section>
 
-    <section id="tab-matches" class="tab card hidden">
-      <h2>Histórico de partidas</h2>
-      <p>As partidas são registradas automaticamente pelo servidor ao fim de cada partida — não há cadastro manual.</p>
-      <div id="matchesList"></div>
-    </section>
-
-    <section id="tab-notices" class="tab card hidden">
-      <h2>Avisos e notificações</h2>
-      <div class="row">
-        <input id="noticeTitle" placeholder="Título">
-        <input id="noticeBody" placeholder="Mensagem">
-        <button id="sendNoticeBtn">Enviar aviso para todos</button>
+      <!-- Equipe -->
+      <div id="tab-staff" class="tabpanel" hidden>
+        <div class="card wide" id="staff-form-card">
+          <h2>Criar conta de equipe</h2>
+          <p class="hint">Somente o proprietário e administradores podem criar contas de equipe. Não existe cadastro público.</p>
+          <form id="staff-form" class="form-inline">
+            <input id="staff-username" type="text" placeholder="Usuário" required>
+            <input id="staff-display" type="text" placeholder="Nome de exibição (opcional)">
+            <input id="staff-password" type="password" placeholder="Senha" autocomplete="new-password" required>
+            <select id="staff-role" aria-label="Cargo da equipe">
+              <option value="moderador">Moderador</option>
+              <option value="suporte">Suporte</option>
+              <option value="administrador">Administrador</option>
+            </select>
+            <button type="submit" class="btn btn-primary">Criar conta</button>
+          </form>
+          <p id="staff-form-error" class="error" role="alert" hidden></p>
+        </div>
+        <div class="card wide">
+          <h2>Contas de equipe</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Usuário</th><th>Nome</th><th>Cargo</th><th>Ações</th></tr></thead>
+              <tbody id="staff-body"><tr><td colspan="4">Carregando…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
       </div>
-      <div id="noticesList"></div>
-    </section>
 
-    <section id="tab-staff" class="tab card hidden">
-      <h2>Equipe</h2>
-      <p>Só o proprietário/administrador cria contas de equipe aqui. Visitantes não conseguem criar conta.</p>
-      <div class="row">
-        <input id="staffUser" placeholder="Usuário">
-        <input id="staffPass" type="password" placeholder="Senha (mín. 8 caracteres)">
-        <select id="staffRole"><option value="administrador">Administrador</option><option value="moderador">Moderador</option><option value="suporte">Suporte</option></select>
-        <button id="addStaffBtn">Criar conta de equipe</button>
+      <!-- Avisos -->
+      <div id="tab-announcements" class="tabpanel" hidden>
+        <div class="card wide">
+          <h2>Criar aviso</h2>
+          <form id="announcement-form" class="form-inline">
+            <input id="announcement-text" type="text" placeholder="Texto do aviso…" required maxlength="500">
+            <button type="submit" class="btn btn-primary">Publicar aviso</button>
+          </form>
+        </div>
+        <div class="card wide">
+          <h2>Avisos ativos</h2>
+          <ul id="announcements-list" class="list"><li>Carregando…</li></ul>
+        </div>
       </div>
-      <div id="staffList"></div>
-    </section>
 
-    <section id="tab-audit" class="tab card hidden">
-      <h2>Auditoria — quem fez o quê</h2>
-      <div id="auditList"></div>
-    </section>
-
-    <section id="tab-maintenance" class="tab card hidden">
-      <h2>Manutenção do servidor</h2>
-      <div class="row">
-        <label><input type="checkbox" id="maintOn"> Manutenção ativa</label>
-        <input id="maintMsg" placeholder="Mensagem aos jogadores">
-        <button id="saveMaintBtn">Salvar</button>
+      <!-- Partidas -->
+      <div id="tab-matches" class="tabpanel" hidden>
+        <div class="card wide">
+          <h2>Histórico de partidas</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>ID</th><th>Modo</th><th>Status</th><th>Vencedor</th><th>Jogadores</th><th>Início</th><th>Fim</th></tr></thead>
+              <tbody id="matches-body"><tr><td colspan="7">Carregando…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
       </div>
-      <p id="maintState"></p>
-    </section>
+
+      <!-- Auditoria -->
+      <div id="tab-audit" class="tabpanel" hidden>
+        <div class="card wide">
+          <h2>Auditoria</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Alvo</th><th>Detalhes</th></tr></thead>
+              <tbody id="audit-body"><tr><td colspan="5">Carregando…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Manutenção -->
+      <div id="tab-maintenance" class="tabpanel" hidden>
+        <div class="card wide">
+          <h2>Modo de manutenção</h2>
+          <p>Estado atual: <strong id="maintenance-current">—</strong></p>
+          <p class="hint">Com a manutenção ligada, os jogadores não conseguem entrar no jogo.</p>
+          <button id="maintenance-toggle-btn" type="button" class="btn btn-warning">Ligar manutenção</button>
+        </div>
+      </div>
+
+      <!-- Backup -->
+      <div id="tab-backup" class="tabpanel" hidden>
+        <div class="card wide">
+          <h2>Backup do banco de dados</h2>
+          <button id="backup-create-btn" type="button" class="btn btn-primary">Criar backup agora</button>
+          <p id="backup-created" class="ok" role="status" hidden></p>
+          <h3>Backups existentes</h3>
+          <ul id="backups-list" class="list"><li>Carregando…</li></ul>
+        </div>
+      </div>
+    </main>
   </section>
-</main>
+</div>
 <script src="app.js"></script>
 </body>
 </html>
