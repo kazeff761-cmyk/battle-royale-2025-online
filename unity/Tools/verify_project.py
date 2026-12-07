@@ -103,14 +103,25 @@ ebs = read(ebs_path) if os.path.isfile(ebs_path) else ""
 check("EditorBuildSettings registra Assets/Scenes/Main.unity habilitada",
       "path: Assets/Scenes/Main.unity" in ebs and "enabled: 1" in ebs)
 
-# ---------- 5. manifest.json sem pacotes externos ----------
+# ---------- 5. manifest.json com os modulos embutidos necessarios ----------
+# LICAO DO BUILD #15: manifest vazio corta os modulos embutidos (imgui,
+# unitywebrequest, audio, physics) e o build falha com CS1069 (GUIStyle
+# nao encontrado). O projeto NAO usa pacotes externos (sem NativeWebSocket),
+# mas PRECISA dos modulos embutidos que o codigo usa.
 man_path = os.path.join(ROOT, "Packages/manifest.json")
+REQUIRED_MODULES = ["com.unity.modules.imgui", "com.unity.modules.unitywebrequest",
+                    "com.unity.modules.audio", "com.unity.modules.physics",
+                    "com.unity.modules.jsonserialize"]
 try:
     man = json.load(open(man_path))
     deps = man.get("dependencies", {})
-    check("manifest.json valido e sem pacotes externos", deps == {}, "deps: " + str(deps))
+    missing = [m for m in REQUIRED_MODULES if m not in deps]
+    check("manifest.json tem os modulos embutidos necessarios (imgui/webrequest/audio/physics/json)",
+          not missing, "faltando: " + str(missing))
+    check("manifest.json sem pacotes externos (sem NativeWebSocket)",
+          "com.endel.nativewebsocket" not in deps, "deps: " + str(deps))
 except Exception as e:
-    check("manifest.json valido e sem pacotes externos", False, str(e))
+    check("manifest.json tem os modulos embutidos necessarios (imgui/webrequest/audio/physics/json)", False, str(e))
 
 # ---------- 6. Cena Main.unity ----------
 scene_path = os.path.join(ROOT, "Assets/Scenes/Main.unity")
